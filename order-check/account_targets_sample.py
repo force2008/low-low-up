@@ -234,6 +234,65 @@
   deny 与 exclude 语义边界快速判断：
     · "这个品种我**永远不想跟单开新仓**，但老仓该平就平" → 写进 deny（或 GLOBAL_DENY_PRODUCTS）。
     · "这个品种我**要自己手工管（既不跟开也不跟平）**" → 必须写进 exclude。
+
+======================================================================
+【组合策略】ACCOUNT_COMBOS（可选，独立于 ACCOUNT_TARGETS，互不影响）
+======================================================================
+用于把「多个源账户」按各自比例组合成一个「组合策略」，再把该组合跟单到一个
+（或多个）目标 CTP 账户。源账户数量不限（可 2 个，也可 3 个及以上）。
+
+结构：
+    ACCOUNT_COMBOS = {
+        "<组合名>": {
+            "sources": [
+                {"account": "<源账户A>", "ratio": 2},
+                {"account": "<源账户B>", "ratio": 3},
+                ...  # 任意多个源
+            ],
+            "targets": [
+                {"env_name": "online", "user_id": "<跟单账号>", "password": "...",
+                 "ratio": 1, "followNewOnly": 1, "followNewOnlyPerTarget": 1},
+            ],
+        },
+    }
+
+语义：
+  - <组合名>：组合的唯一标识，作为「合成源账户」写入 hold-std-<组合名>.json。
+    请勿与 ACCOUNT_TARGETS 里的源账户名重名，否则文件会互相覆盖。
+  - sources[].account：参与组合的源账户名（需能导出自 <源账户>*持仓*.csv）。
+  - sources[].ratio（别名 ration / position_ratio，默认 1）：
+      · > 0：该源正常参与，手数 = round(源手数 × ratio)（源>0 时至少 1 手）
+      · == 0：该源本轮不参与组合
+      · < 0：该源方向反转（买↔卖）后再乘 |ratio|，即"该腿做对手方"
+    三个源以上也是同样的逐源语义。
+  - 合并规则：各源按自身 ratio 缩放后，同一合约的多头与空头【净额对冲】，
+    只保留净头寸方向与手数（例：A 多 2 手 rb、B 空 1 手 rb → 组合 多 1 手 rb）。
+  - targets[]：承载该组合的跟单（目标）账户，字段与 ACCOUNT_TARGETS 的
+    目标项完全一致（支持 ratio / exclude / deny / allow_level / min_qty_hand /
+    min_notional / passive* / followNewOnly / followNewOnlyPerTarget / allowOption 等）。
+    这里的 ratio 是对「合并后的组合持仓」再整体缩放/清仓/对冲，通常填 1。
+
+示例（把 chao1106 按 2 倍、yang1117 按 3 倍组合，跟到 sxk0812）：
+    # ACCOUNT_COMBOS = {
+    #     "combo_chao2_yang3": {
+    #         "sources": [
+    #             {"account": "chao1106", "ratio": 2},
+    #             {"account": "yang1117", "ratio": 3},
+    #         ],
+    #         "targets": [
+    #             {"env_name": "online", "user_id": "sxk0812", "password": "sxk123456",
+    #              "ratio": 1, "followNewOnly": 1, "followNewOnlyPerTarget": 1},
+    #         ],
+    #     },
+    # }
+
+注意：
+  - 组合文件的「只跟新增」基准按 组合名+目标账户 独立存放
+    （hold-baseline-<组合名>__<目标账户>.json），不会与单源配置互相干扰。
+  - 组合的热加载按「组合名」精确命中，再在「该组合自身」的 targets 里按 user_id
+    匹配，不会去其它源/组合里按 user_id 扫描，因此不会出现单源串味问题。
+  - 任一被引用的源 hold-std 文件缺失/读取失败时，本轮不覆盖组合文件（保留上一轮
+    结果），避免因单个源导出失败导致组合被部分合并而误平仓。    
 """
 
 ACCOUNT_TARGETS = {
@@ -260,3 +319,24 @@ ACCOUNT_TARGETS = {
         {"env_name": "online", "user_id": "yuqj0821", "password": "yqj123456","ratio":1, "exclude": ["sc","FG"]},
     ]
 }
+
+
+# ======================================================================
+# 【组合策略】把多个源账户按各自比例组合成一个策略，再跟单到指定目标账户。
+# 详细说明见文件顶部 docstring 的「组合策略」章节。留空 {} 表示不启用任何组合。
+#
+# 示例（组合 chao1106 ×2 与 yang1117 ×3，跟单到 sxk0812）：
+# ACCOUNT_COMBOS = {
+#     "combo_chao2_yang3": {
+#         "sources": [
+#             {"account": "chao1106", "ratio": 2},
+#             {"account": "yang1117", "ratio": 3},
+#         ],
+#         "targets": [
+#             {"env_name": "online", "user_id": "sxk0812", "password": "sxk123456",
+#              "ratio": 1, "followNewOnly": 1, "followNewOnlyPerTarget": 1},
+#         ],
+#     },
+# }
+# ======================================================================
+ACCOUNT_COMBOS = {}

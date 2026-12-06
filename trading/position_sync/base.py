@@ -780,11 +780,18 @@ class PositionSyncManagerBase(CTdSpiBase):
         """异步发送飞书通知，完全不阻塞（CPU 优化：短时间相同内容去重，避免重复创建线程/飞书 HTTP）
 
         多账户同步时，自动在消息头部加上当前实例的环境标识（env_name），
-        以便在飞书消息中区分不同目标账户的同步情况。
+        以及源账户标识（source_account，组合策略时即组合名），
+        以便在飞书消息中区分不同目标账户、以及不同源/组合的同步情况。
         """
         if not text:
             return
         account_label = getattr(self, "env_name", None) or "default"
+        # 源账户标识：同一目标账户（env_name 相同）可能同时被「单源」和「组合策略」同步，
+        # 仅用 env_name 无法区分消息来自哪个源/组合。这里附加源账户（组合策略时为组合名），
+        # 使单源、不同源、组合之间的飞书消息互不混淆。默认单账户模式无源标识，保持原样。
+        _src_label = str(getattr(self, "_source_account", None) or "").strip()
+        if _src_label and _src_label != "default":
+            account_label = f"{account_label} · 源:{_src_label}"
         # 如果消息本身没有以账户标识开头，则自动加上
         if not text.startswith(f"[{account_label}]"):
             text = f"[{account_label}]\n{text}"
