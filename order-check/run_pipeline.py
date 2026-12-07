@@ -276,6 +276,9 @@ TRADING_SESSIONS = [
     ("00:00:15", "02:30:00"),    # 夜盘（跨午夜续）
 ]
 CHECK_INTERVAL = 10  # 秒（导出线程轮询间隔）
+# 同步线程异常退出（如 CTP 登录超时、柜台断线）后的自动重启延时（秒），
+# 避免单个目标账户因一次登录超时而整场不同步
+SYNC_RESTART_DELAY_SEC = 10
 # 注意：真正的同步冷却在 trading/position_sync/sync.py sync_and_trade() 里 SYNC_COOLDOWN=15 秒；
 # 此处常量仅作注释参考，同步循环实际按 hold-std.json 文件变更事件触发（约 2 秒扫描一次）。
 SYNC_INTERVAL = 15    # 持仓同步冷却参考值（秒）
@@ -1474,9 +1477,16 @@ def export_loop():
 
                 last_heartbeat = time.time()
 
-                # 非交易时段不推进 next_run_at（进入交易时段立即执行一轮），
-                # 把下一次启动时间置 0，保证切时段后立即触发。
-                next_run_at = 0.0
+                # 非交易时段：按 CHECK_INTERVAL 轮询，绝不能把 next_run_at 置 0。
+                # 原实现 next_run_at = 0.0 会让下一轮循环的 sleep_until_next 恒为 0，
+                # 从而进入「0 延迟死循环」——20:59 定时启动（未开盘）时 10 秒内打了
+                # 3661 条完全相同的日志、吃满一个 CPU 核心并把日志文件刷爆（日志被
+                # 反复轮转），与同步线程的 CTP 初始化互相抢占资源，最终 20:59:54 之后
+                # 进程再无任何输出，导致 21:00 夜盘开盘时流水线实际未运行。
+                # 这里改为按 CHECK_INTERVAL 轮询；若距离开盘已不足 CHECK_INTERVAL，
+                # 则只等到开盘那一刻，保证进入交易时段后立即执行 run_once。
+                sleep_sec = max(1.0, min(float(CHECK_INTERVAL), float(max(1, wait_sec))))
+                next_run_at = time.time() + sleep_sec
 
             # 每轮结束都补一次心跳兜底（避免 10s 心跳在“切时段/异常”时漏掉）
             if time.time() - last_heartbeat >= 10:
@@ -1623,7 +1633,11 @@ def main():
     MAIN_CONTRACTS_PATH = os.path.join(PROJECT_ROOT, "data", "contracts", "main_contracts.json")
 
     def _run_single_target_sync(source_account, target):
-        """单个目标账户的同步循环"""
+        """单个目标账户的同步循环。
+
+        同步循环因异常结束（如 CTP 登录超时、柜台断线）时不会让线程永久死去，
+        而是按 SYNC_RESTART_DELAY_SEC 延时后自动重建连接重试，直到收到退出信号。
+        """
         user_id = target.get("user_id")
         try:
             if user_id:
@@ -1677,41 +1691,63 @@ def main():
             from trading.position_sync.position_sync_manager import run_position_sync_loop
 
             _skip_time_loop = bool(SKIP_TRADING_TIME_CHECK) or bool(_FORCE_RUN) or (str(env_label).lower() in ("simu", "7x24"))
-            run_position_sync_loop(
-                hold_std_path=hold_std_path,
-                main_contracts_path=MAIN_CONTRACTS_PATH,
-                trade_volume=1,
-                conf=conf,
-                env_name=env_label,
-                logger=logger,
-                stop_event=shutdown_event,
-                position_ratio=ratio,
-                exclude_products=exclude,
-                allow_contract_level=allow_level,
-                deny_products=deny_products,
-                big_notional_exemption=BIG_NOTIONAL_EXEMPTION,
-                min_qty_hand=min_qty_hand,
-                min_notional=min_notional,
-                random_delay_enabled=rnd_enabled,
-                random_delay_max_ms=rnd_max_ms,
-                passive_mode=passive_mode,
-                passive_wait_seconds=passive_wait_sec,
-                passive_queue_max=p_weak_queue_max,
-                passive_time_max=p_weak_time_max,
-                allow_option=allow_option,
-                follow_new_only=follow_new_only,
-                follow_new_only_per_target=follow_new_only_per_target,
-                main_by_product_path=os.path.join(
-                    PROJECT_ROOT, "data", "contracts", "main_contracts_by_product.json",
-                ),
-                source_account=source_account,
-                target_user_id=user_id,
-                # 热加载解析器：每 10 秒 reload account_targets.py，并返回 (ratio, exclude, ...)
-                runtime_config_resolver=_resolve_latest_target_config,
-                skip_trading_time_check=_skip_time_loop,
-                first_sync_delay_seconds=_FIRST_SYNC_DELAY_SEC,
-                max_login_wait_seconds=_MAX_LOGIN_WAIT_SEC,
-            )
+
+            # 自动重启：run_position_sync_loop 在异常（如 CTP 登录超时、柜台断线）
+            # 时返回 False，正常收到 stop_event 时返回 True。返回 False 表示该目标
+            # 账户的同步已中断，这里延时后重建连接重试，避免单个账户一次登录超时
+            # 就整场不再同步（曾出现 5/5 掉到 4/5 且整晚不恢复）。
+            _restart_count = 0
+            while not shutdown_event.is_set():
+                try:
+                    _sync_ok = run_position_sync_loop(
+                        hold_std_path=hold_std_path,
+                        main_contracts_path=MAIN_CONTRACTS_PATH,
+                        trade_volume=1,
+                        conf=conf,
+                        env_name=env_label,
+                        logger=logger,
+                        stop_event=shutdown_event,
+                        position_ratio=ratio,
+                        exclude_products=exclude,
+                        allow_contract_level=allow_level,
+                        deny_products=deny_products,
+                        big_notional_exemption=BIG_NOTIONAL_EXEMPTION,
+                        min_qty_hand=min_qty_hand,
+                        min_notional=min_notional,
+                        random_delay_enabled=rnd_enabled,
+                        random_delay_max_ms=rnd_max_ms,
+                        passive_mode=passive_mode,
+                        passive_wait_seconds=passive_wait_sec,
+                        passive_queue_max=p_weak_queue_max,
+                        passive_time_max=p_weak_time_max,
+                        allow_option=allow_option,
+                        follow_new_only=follow_new_only,
+                        follow_new_only_per_target=follow_new_only_per_target,
+                        main_by_product_path=os.path.join(
+                            PROJECT_ROOT, "data", "contracts", "main_contracts_by_product.json",
+                        ),
+                        source_account=source_account,
+                        target_user_id=user_id,
+                        # 热加载解析器：每 10 秒 reload account_targets.py，并返回 (ratio, exclude, ...)
+                        runtime_config_resolver=_resolve_latest_target_config,
+                        skip_trading_time_check=_skip_time_loop,
+                        first_sync_delay_seconds=_FIRST_SYNC_DELAY_SEC,
+                        max_login_wait_seconds=_MAX_LOGIN_WAIT_SEC,
+                    )
+                except Exception as e:
+                    logger.error("[同步][%s -> %s] 同步循环抛出异常: %s", source_account, user_id, e)
+                    import traceback
+                    logger.error(traceback.format_exc())
+                    _sync_ok = False
+                if _sync_ok or shutdown_event.is_set():
+                    break
+                _restart_count += 1
+                logger.warning(
+                    "[同步][%s -> %s] 同步循环异常退出，%ds 后自动重启（第 %d 次）...",
+                    source_account, user_id, SYNC_RESTART_DELAY_SEC, _restart_count,
+                )
+                if shutdown_event.wait(timeout=SYNC_RESTART_DELAY_SEC):
+                    break
         except Exception as e:
             logger.error("[同步][%s -> %s] 异常: %s", source_account, user_id, e)
             import traceback
