@@ -134,7 +134,14 @@ class PositionSyncManagerBase(CTdSpiBase):
         follow_new_only_per_target: bool = False,
         # ---- 目标账户号（仅 follow_new_only_per_target=True 时用于拼接基准文件名）----
         target_user_id: str = None,
+        # ---- 日志记录器（可选）----
+        # 必须在构造阶段就注入，否则 CTP 登录（super().__init__ 里的 TD 握手 + 后续 MD 登录）
+        # 期间的输出只会写 stdout；定时任务无控制台时会全部丢失，导致「进程启动后静默消亡」无从排查。
+        logger=None,
     ):
+        # 尽早绑定 logger：super().__init__() 会阻塞式完成 TD 登录，其间的 print 都要能落日志
+        self._logger = logger
+
         # ratio/ration 支持：正数跟单 / 0 清仓 / 负数对冲（任意实数合法，仅 NaN/inf 才报错）
         if position_ratio != position_ratio or position_ratio in (float("inf"), float("-inf")):
             raise ValueError(f"position_ratio 必须是有限实数，当前值: {position_ratio}")
@@ -361,8 +368,9 @@ class PositionSyncManagerBase(CTdSpiBase):
         self._PROCESSED_IDS_FILE = os.path.join(base_state_dir, '.processed_ids.json')
         self._PROCESSED_IDS_RETENTION_DAYS = 7
 
-        # 日志记录器（可选，由调用方注入）
-        self._logger = None
+        # 日志记录器（可选，由调用方注入；构造入口已提前绑定，这里仅在缺失时兜底）
+        if not hasattr(self, "_logger"):
+            self._logger = None
 
         # 已处理的 signal.json 报单编号，按交易日分组
         self._processed_signal_data: dict = {}
@@ -394,9 +402,9 @@ class PositionSyncManagerBase(CTdSpiBase):
 
         self._ctp_conf = conf
 
-        print("[__init__] 准备调用 super().__init__...")
+        self.print("[__init__] 准备调用 super().__init__...")
         super().__init__(conf=conf)
-        print("[__init__] super().__init__ 完成，start_monitor")
+        self.print("[__init__] super().__init__ 完成，start_monitor")
 
         # OrderRef 账户唯一前缀：CTP OrderRef 字段为 char[13]（含结尾 NUL），可用 12 字符。
         # 同进程多目标账户各占一个 manager 实例、序号各自从 1 开始，不区分前缀会导致 OrderRef
@@ -440,7 +448,7 @@ class PositionSyncManagerBase(CTdSpiBase):
         if md_front:
             try:
                 self.print(f"[行情] 尝试启动行情API提供者: {md_front}")
-                self._md_provider = MdQuoteProvider(conf=conf)
+                self._md_provider = MdQuoteProvider(conf=conf, logger=self._logger)
                 # 让行情提供者的打印也走 PositionSyncManager 的日志
                 self._md_provider.print = self.print
                 if self._md_provider._login_ok:
@@ -2176,7 +2184,7 @@ class PositionSyncManagerBase(CTdSpiBase):
             if md_front:
                 try:
                     self.print(f"[行情] 重连后尝试启动行情API提供者: {md_front}")
-                    self._md_provider = MdQuoteProvider(conf=self._ctp_conf)
+                    self._md_provider = MdQuoteProvider(conf=self._ctp_conf, logger=self._logger)
                     self._md_provider.print = self.print
                     if self._md_provider._login_ok:
                         self.print("[行情] 重连后行情API提供者启动成功")

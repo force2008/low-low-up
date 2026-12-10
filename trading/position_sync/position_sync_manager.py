@@ -141,6 +141,7 @@ def run_position_sync(
             follow_new_only=follow_new_only,
             follow_new_only_per_target=follow_new_only_per_target,
             target_user_id=target_user_id,
+            logger=logger,
         )
         if logger:
             mgr.set_logger(logger)
@@ -335,6 +336,7 @@ def run_position_sync_loop(
             follow_new_only=follow_new_only,
             follow_new_only_per_target=follow_new_only_per_target,
             target_user_id=target_user_id,
+            logger=logger,
         )
         if logger:
             mgr.set_logger(logger)

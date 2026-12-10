@@ -290,6 +290,26 @@ POSITION_RATIO = _POSITION_RATIO
 # 心跳文件：用于外部判断进程是存活还是僵死
 _HEARTBEAT_FILE = os.path.join(_CURR_DIR, "logs", ".pipeline_heartbeat")
 
+# 正常收盘完成标记：外层 run_pipeline_loop.bat 只有看到它才认定本次「正常结束、无需重拉」。
+# 为什么不能只看退出码：异常消亡（原生崩溃被外部结束等）也可能恰好返回 0，此时退出码无法与
+# 「正常收盘」区分，会被误判为正常而放弃重拉。用显式标记兜住这个盲区。
+# 标记由批处理在每次拉起前删除，因此「跑完后仍存在」就一定是本次运行自己写的。
+_DONE_MARKER_FILE = os.path.join(_CURR_DIR, "logs", ".pipeline_done")
+
+
+def _mark_pipeline_done(reason: str = "normal"):
+    """写入正常结束标记（收盘 / 非交易日等合法结束路径调用）。"""
+    try:
+        with open(_DONE_MARKER_FILE, "w", encoding="utf-8") as f:
+            f.write(
+                f"pid={os.getpid()}\n"
+                f"timestamp={datetime.datetime.now().isoformat()}\n"
+                f"reason={reason}\n"
+            )
+        logger.info("[完成标记] 已写入正常结束标记: %s", reason)
+    except Exception as e:
+        logger.warning("[完成标记] 写入失败: %s", e)
+
 
 def _write_heartbeat(status: str = "running"):
     """写入心跳文件，包含 PID、时间戳和当前状态。"""
@@ -323,6 +343,69 @@ def _heartbeat_loop():
     while not shutdown_event.is_set():
         _write_heartbeat()
         shutdown_event.wait(timeout=10)
+
+
+# ==================== 冻结看门狗 ====================
+# 现象背景：定时任务启动后，进程偶尔在开盘前的 CTP 初始化/登录阶段「静默消亡」——
+# 没有「流水线已退出」、没有 traceback、pipeline_crash.dump 也是空的，只能人工重跑。
+# 这里加一层进程内看门狗，覆盖两种「进程还活着但已经不工作」的冻结场景：
+#   1) 启动阶段（主循环尚未起来）：超过 _WATCHDOG_STARTUP_GRACE_SEC 仍未进入主循环 → 判定卡死；
+#   2) 运行阶段（主循环已起来）：主循环超过 _WATCHDOG_STALL_SEC 未刷新进度 → 判定卡死。
+# 判定卡死后主动以非 0 退出码终止，交由外层 run_pipeline_loop.bat 重新拉起（进程整体已死的
+# 场景看门狗自身也会随进程消失，由外层批处理负责重启）。
+_WATCHDOG_STALL_SEC = 180            # 运行期：主循环无进展阈值
+_WATCHDOG_STARTUP_GRACE_SEC = 300    # 启动期：允许的最长启动耗时
+_watchdog_stop = threading.Event()
+_watchdog_start_ts = time.time()
+
+
+def _beat_main_loop():
+    """主循环每轮调用：标记主循环仍在推进。"""
+    _MAIN_LOOP_STARTED[0] = True
+    _LAST_MAIN_BEAT[0] = time.time()
+
+
+def _watchdog_loop():
+    """冻结看门狗：长时间无推进则强制退出（非 0），配合外层批处理自动拉起。"""
+    while not _watchdog_stop.is_set():
+        _watchdog_stop.wait(timeout=5)
+        if _watchdog_stop.is_set():
+            return
+        now = time.time()
+        if _MAIN_LOOP_STARTED[0]:
+            idle = now - _LAST_MAIN_BEAT[0]
+            limit = _WATCHDOG_STALL_SEC
+            phase = "主循环"
+        else:
+            idle = now - _watchdog_start_ts
+            limit = _WATCHDOG_STARTUP_GRACE_SEC
+            phase = "启动阶段"
+        if idle >= limit:
+            logger.error(
+                "[看门狗] %s已 %.0fs 无任何进展（阈值 %ds），判定进程冻结，强制退出以便自动重启",
+                phase, idle, limit,
+            )
+            try:
+                send_feishu_text(
+                    f"⚠️ 流水线疑似冻结（{phase} {int(idle)}s 无进展），已强制重启"
+                )
+            except Exception:
+                pass
+            try:
+                _mark_exiting(f"watchdog_frozen_{phase}")
+            except Exception:
+                pass
+            try:
+                for h in logger.handlers:
+                    h.flush()
+            except Exception:
+                pass
+            # 非 0 退出码：外层 run_pipeline_loop.bat 据此判定异常并重新拉起
+            os._exit(1)
+
+
+_MAIN_LOOP_STARTED = [False]
+_LAST_MAIN_BEAT = [time.time()]
 
 
 # ==================== 单实例检测 ====================
@@ -1516,6 +1599,8 @@ def main():
     # 交易日检查
     if not _is_trading_day():
         # 非交易日立即退出：显式停掉 crash dump Timer 链 + 刷日志，保证 cmd 窗口能关闭
+        # 这是合法结束（不该被外层重拉），先写完成标记再退出
+        _mark_pipeline_done("non_trading_day")
         try:
             _stop_crash_dump_timer()
         except Exception:
@@ -1532,7 +1617,9 @@ def main():
     if instance_fd is None:
         logger.error("[错误] 已有实例在运行，本次启动被阻止")
         print("[错误] 已有实例在运行，请先停止当前任务")
-        sys.exit(1)
+        # 退出码 3 = 「已有实例在运行」，区别于崩溃/看门狗强杀的退出码 1：
+        # 外层 run_pipeline_loop.bat 见码 3 直接放弃，避免对正在运行的实例反复重拉。
+        sys.exit(3)
     logger.info("[检查] 单实例检查通过，PID=%d", os.getpid())
 
     # 启动时立即发送飞书通知并写入心跳，方便判断进程是否成功启动
@@ -1574,6 +1661,10 @@ def main():
     # 启动后台心跳线程
     heartbeat_thread = threading.Thread(target=_heartbeat_loop, name="HeartbeatThread", daemon=True)
     heartbeat_thread.start()
+
+    # 启动冻结看门狗：长时间无任何进展时强制退出（非 0），交由外层批处理自动拉起
+    watchdog_thread = threading.Thread(target=_watchdog_loop, name="WatchdogThread", daemon=True)
+    watchdog_thread.start()
 
     # 启动时先执行导出，获取最新持仓数据
     logger.info(">>> 启动时先执行导出...")
@@ -1794,6 +1885,7 @@ def main():
     try:
         while not shutdown_event.is_set():
             time.sleep(1)
+            _beat_main_loop()
             alive_sync = sum(1 for t in sync_threads if t.is_alive())
             if export_thread.is_alive():
                 logger.info(
@@ -1821,6 +1913,10 @@ def main():
         raise
 
     _mark_exiting("normal")
+    # 停止看门狗，避免正常退出过程中被误判为冻结而强制重启
+    _watchdog_stop.set()
+    # 写正常收盘完成标记：外层 run_pipeline_loop.bat 据此判定「本次是正常结束、不要重拉」
+    _mark_pipeline_done("normal")
     logger.info("流水线已退出")
     # 退出前刷新所有日志 handler，确保日志写入磁盘
     for h in logger.handlers:

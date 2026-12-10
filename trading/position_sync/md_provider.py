@@ -29,7 +29,10 @@ _VOL_HIST_MAXLEN = 600
 class MdQuoteProvider(CMdSpiBase):
     """通过 CTP 行情 API 订阅并缓存最新行情快照"""
 
-    def __init__(self, conf=None):
+    def __init__(self, conf=None, logger=None):
+        # 日志出口：构造期（登录）就要能落日志，否则定时任务下行情握手过程全丢
+        self._logger = logger
+
         # 必须先初始化锁和缓存，因为父类初始化会触发回调
         self._quotes_lock = threading.Lock()
         self._quotes: Dict[str, dict] = {}
@@ -94,6 +97,17 @@ class MdQuoteProvider(CMdSpiBase):
             # 登录失败时立即释放 API，避免 CTP 在后台持续重连刷屏
             self.print(f"[MdQuoteProvider] 行情登录未成功，释放 API: {self._login_error}")
             self.shutdown()
+
+    def print(self, *args, **kwargs):
+        """覆盖父类的 stdout 打印：同时写入注入的 logger（构造/登录阶段也能落日志）"""
+        msg = " ".join(str(a) for a in args)
+        print(">>>> ", msg, **kwargs)
+        _lg = getattr(self, "_logger", None)
+        if _lg is not None:
+            try:
+                _lg.info(msg)
+            except Exception:
+                pass
 
     def wait_login(self, timeout: int = 15):
         """覆盖父类的阻塞式 wait_login，增加超时保护"""

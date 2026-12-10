@@ -19,8 +19,11 @@ from config import config
 
 class CMdSpiBase(mdapi.CThostFtdcMdSpi):
 
-    def __init__(self, conf=None):
+    def __init__(self, conf=None, logger=None):
         super().__init__()
+
+        # 登录阶段日志出口：未注入时退回 stdout（定时任务无控制台会丢失）
+        self._logger = logger
 
         # 如果没有传入配置，则自动获取环境配置
         if conf is None:
@@ -49,9 +52,9 @@ class CMdSpiBase(mdapi.CThostFtdcMdSpi):
 
         self._api: mdapi.CThostFtdcMdApi = mdapi.CThostFtdcMdApi.CreateFtdcMdApi(flat_path)
 
-        print(" 投资者:", self._user_id)
-        print(" API版本:", self._api.GetApiVersion())
-        print(" 行情前置地址:", self._front)
+        self._log(" 投资者:", self._user_id)
+        self._log(" API版本:", self._api.GetApiVersion())
+        self._log(" 行情前置地址:", self._front)
 
         # 注册行情前置
         self._api.RegisterFront(self._front)
@@ -60,7 +63,7 @@ class CMdSpiBase(mdapi.CThostFtdcMdSpi):
         # 初始化行情实例
         self._api.Init()
 
-        print(" 初始化完成")
+        self._log(" 初始化完成")
 
         self.wait_login()
 
@@ -76,8 +79,22 @@ class CMdSpiBase(mdapi.CThostFtdcMdSpi):
         except Exception as e:
             print(f"CMdSpiBase.__del__ 释放_api失败: {e}")
 
-    @staticmethod
-    def _check_req(req, ret: int):
+    def set_logger(self, logger):
+        """注入日志记录器：行情登录/请求/响应阶段的输出同时写入日志文件。"""
+        self._logger = logger
+
+    def _log(self, *args, **kwargs):
+        """统一日志出口：优先写 logger，未注入时退回 stdout。"""
+        logger = getattr(self, "_logger", None)
+        if logger is not None:
+            try:
+                logger.info(" ".join(str(a) for a in args))
+                return
+            except Exception:
+                pass
+        print(*args, **kwargs)
+
+    def _check_req(self, req, ret: int):
         """检查请求"""
 
         # 打印请求
@@ -92,7 +109,7 @@ class CMdSpiBase(mdapi.CThostFtdcMdSpi):
                     if 'Password' in name:
                         continue
                     params.append(f"{name}={value}")
-        print(" 发送请求:", ",".join(params))
+        self._log(" 发送请求:", ",".join(params))
 
         # 检查请求结果
         error = {
@@ -102,7 +119,7 @@ class CMdSpiBase(mdapi.CThostFtdcMdSpi):
             -3: "每秒发送请求数超过许可数",
         }.get(ret, "未知错误")
         if ret != 0:
-            print(f" 请求失败: {ret}={error}")
+            self._log(f" 请求失败: {ret}={error}")
 
     def _check_rsp(self, pRspInfo: mdapi.CThostFtdcRspInfoField, rsp=None, is_last: bool = True) -> bool:
         """检查响应
@@ -113,11 +130,11 @@ class CMdSpiBase(mdapi.CThostFtdcMdSpi):
         self._is_last = is_last
 
         if pRspInfo and pRspInfo.ErrorID != 0:
-            print(f" 响应失败: ErrorID={pRspInfo.ErrorID}, ErrorMsg={pRspInfo.ErrorMsg}")
+            self._log(f" 响应失败: ErrorID={pRspInfo.ErrorID}, ErrorMsg={pRspInfo.ErrorMsg}")
             return False
 
         if pRspInfo:
-            print(f" 响应成功: ErrorID={pRspInfo.ErrorID}, ErrorMsg={pRspInfo.ErrorMsg}")
+            self._log(f" 响应成功: ErrorID={pRspInfo.ErrorID}, ErrorMsg={pRspInfo.ErrorMsg}")
         # else:
         #     print(f" 响应成功: pRspInfo is None")
 
@@ -127,20 +144,19 @@ class CMdSpiBase(mdapi.CThostFtdcMdSpi):
                 # 输出所有首字母大写的字段
                 if name[0].isupper():
                     params.append(f"{name}={value}")
-            print(" 响应内容:", ",".join(params))
+            self._log(" 响应内容:", ",".join(params))
         else:
-            print(" 响应内容: None")
+            self._log(" 响应内容: None")
 
         return True
 
-    @staticmethod
-    def _print_rtn(rsp_rtn, prefix: str = ''):
+    def _print_rtn(self, rsp_rtn, prefix: str = ''):
         if rsp_rtn:
             params = []
             for name, value in inspect.getmembers(rsp_rtn):
                 if name[0].isupper():
                     params.append(f"{name}={value}")
-            print(f" {prefix}:", ",".join(params))
+            self._log(f" {prefix}:", ",".join(params))
 
     @staticmethod
     def print(*args, **kwargs):
@@ -175,13 +191,13 @@ class CMdSpiBase(mdapi.CThostFtdcMdSpi):
         self._session_id = pRspUserLogin.SessionID
         self._is_login = True
 
-        print(" ---")
-        print(" 交易日:", self._trading_day)
-        print(" 交易系统名称:", pRspUserLogin.SystemName)
+        self._log(" ---")
+        self._log(" 交易日:", self._trading_day)
+        self._log(" 交易系统名称:", pRspUserLogin.SystemName)
         if openctp_ctp.__version__ > '6.6.7':
-            print(" 后台版本信息:", pRspUserLogin.SysVersion)
-        print(" FrontID:", self._front_id)
-        print(" SessionID:", self._session_id)
+            self._log(" 后台版本信息:", pRspUserLogin.SysVersion)
+        self._log(" FrontID:", self._front_id)
+        self._log(" SessionID:", self._session_id)
 
     def wait_login(self):
         # 登录成功后继续
