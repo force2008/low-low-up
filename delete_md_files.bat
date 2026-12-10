@@ -3,6 +3,10 @@ chcp 65001 >nul
 echo Deleting sensitive account files and directories...
 echo.
 
+rem Switch to this script's own folder, so "dir /s /b" searches the project
+rem directory even when started by Task Scheduler (whose CWD is usually System32).
+cd /d "%~dp0"
+
 setlocal enabledelayedexpansion
 
 rem ============================================================
@@ -32,6 +36,8 @@ for %%p in (
     17156
     17882
 ) do (
+    rem Delete account-named temp dirs only (e.g. yqj0929_td_23604, yqj0929_md).
+    rem Do NOT use "*%%p.*" here - that would also match and delete .json data files.
     dir /s /b "*%%p_*" 2>nul >>"%temp_list%"
 )
 
@@ -66,7 +72,6 @@ echo.
 call :clean_logs
 
 endlocal
-pause
 exit /b
 
 rem ============================================================

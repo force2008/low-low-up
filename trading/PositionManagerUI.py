@@ -16,6 +16,8 @@
 
 多账户模式（读取 order-check/account_targets.py）:
     python trading/PositionManagerUI.py --multi
+    会为 ACCOUNT_TARGETS 里每个 (源 -> 目标) 、以及 ACCOUNT_COMBOS 里每个组合的
+    目标账户各开一个独立窗口，方便逐个查看跟单账户的持仓情况。
 """
 
 import json
@@ -2420,14 +2422,24 @@ def main():
         try:
             import account_targets
             account_map = account_targets.ACCOUNT_TARGETS
+            combos_map = getattr(account_targets, "ACCOUNT_COMBOS", None) or {}
         except Exception as e:
             print(f"读取 account_targets.py 失败: {e}")
             account_map = {}
+            combos_map = {}
 
         target_jobs = []
         for src, targets in account_map.items():
             for t in targets:
                 target_jobs.append((src, t))
+
+        # 组合策略：把 ACCOUNT_COMBOS 里各组合的 targets 也纳入开窗（不去重）。
+        # 组合名即显示用的「源」标签，窗口标题为「组合名 -> 环境_账号」。
+        for combo_name, combo in combos_map.items():
+            combo_targets = combo.get("targets") if isinstance(combo, dict) else None
+            for t in (combo_targets or []):
+                if isinstance(t, dict):
+                    target_jobs.append((combo_name, t))
 
         if not target_jobs:
             print("未在 account_targets.py 中配置任何目标账户，无法启动多账户模式")

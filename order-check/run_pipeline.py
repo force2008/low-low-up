@@ -209,6 +209,12 @@ try:
 except ImportError:
     ACCOUNT_TARGETS = {}
 
+# 导入「组合策略」配置（多源按比例合成一个策略，再跟单到目标账户；独立于 ACCOUNT_TARGETS）
+try:
+    from account_targets import ACCOUNT_COMBOS
+except ImportError:
+    ACCOUNT_COMBOS = {}
+
 # ==================== 日志配置 ====================
 LOG_DIR = os.path.join(_CURR_DIR, "logs")
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -658,6 +664,219 @@ def get_source_accounts() -> list:
     if not ACCOUNT_TARGETS:
         return []
     return [(src, list(tgts)) for src, tgts in ACCOUNT_TARGETS.items()]
+
+
+# ==================== 组合策略（多源合成一个策略） ====================
+def _get_combos_config() -> dict:
+    """返回当前生效的组合策略配置（热加载由 _reload_account_targets_module 维护全局 ACCOUNT_COMBOS）。
+
+    结构：{"<组合名>": {"sources": [{"account":.., "ratio":..}, ...], "targets": [ {..目标账户..}, ...]}}
+    """
+    return dict(ACCOUNT_COMBOS or {})
+
+
+def _combo_source_accounts() -> list:
+    """组合引用到的所有源账户（去重、保持出现顺序）。"""
+    out: list = []
+    for _combo in (_get_combos_config().values()):
+        if not isinstance(_combo, dict):
+            continue
+        for _s in (_combo.get("sources") or []):
+            _a = str((_s or {}).get("account") or "").strip() if isinstance(_s, dict) else ""
+            if _a and _a not in out:
+                out.append(_a)
+    return out
+
+
+def _iter_hold_std_source_accounts() -> list:
+    """生成 hold-std 文件所需的源账户集合 = ACCOUNT_TARGETS 的源 ∪ 组合引用的源。
+
+    组合的源账户可能并不出现在 ACCOUNT_TARGETS 里（只为组合服务），所以合并时要先确保
+    这些源自身的 hold-std-{源}.json 已生成。
+    """
+    out: list = [s for s in (ACCOUNT_TARGETS or {}).keys()]
+    for _a in _combo_source_accounts():
+        if _a not in out:
+            out.append(_a)
+    return out
+
+
+def get_combo_jobs() -> list:
+    """获取组合策略任务列表：[(组合名, combo_dict), ...]（仅保留配置了 target 的组合）。"""
+    jobs: list = []
+    for _name, _combo in _get_combos_config().items():
+        if isinstance(_combo, dict):
+            jobs.append((_name, _combo))
+    return jobs
+
+
+def _get_combo_source_ratio(source_item: dict) -> float:
+    """组合内单个源的比例（ratio / ration / position_ratio，默认 1.0）。
+
+    语义与单源目标账户的 ratio 一致：>0 缩放、==0 不参与、<0 方向反转后乘 |ratio|。
+    """
+    for key in ("ratio", "ration", "position_ratio"):
+        if key in source_item:
+            try:
+                v = float(source_item[key])
+            except (ValueError, TypeError):
+                logger.warning("[组合] 源 %s 的 %s=%r 不是有效数字，按 1.0 处理",
+                               source_item.get("account", "?"), key, source_item[key])
+                return 1.0
+            if not (v == v) or v in (float("inf"), float("-inf")):
+                logger.warning("[组合] 源 %s 的 %s=%r 是非有限浮点数，按 1.0 处理",
+                               source_item.get("account", "?"), key, source_item[key])
+                return 1.0
+            return v
+    return 1.0
+
+
+def _combo_extract_contract(row: dict) -> str:
+    """从 hold-std 行提取合约（与 position_sync/data.py::_extract_contract 口径一致）。"""
+    for key in ("合约ID", "合约代码", "InstrumentID", "instrument_id", "合约", "合约名", "合约名称"):
+        val = str((row.get(key) or "")).strip()
+        if val:
+            return val.upper()
+    return ""
+
+
+def _combo_extract_volume(row: dict) -> int:
+    for key in ("持仓量", "手数", "数量", "总持仓", "Volume", "volume"):
+        val = row.get(key)
+        if val is not None:
+            try:
+                return int(float(str(val).strip()))
+            except (ValueError, TypeError):
+                continue
+    return 0
+
+
+def _combo_extract_direction(row: dict) -> Optional[int]:
+    """返回 2=多/买、3=空/卖、None=无法识别（与 position_sync/data.py 口径一致）。"""
+    for key in ("买/卖", "多空", "方向", "持仓方向", "Direction", "direction", "买卖"):
+        val = str((row.get(key) or "")).strip()
+        if not val:
+            continue
+        if val in ("买", "多头", "多", "Buy", "BUY", "buy", "B"):
+            return 2
+        if val in ("卖", "空头", "空", "Sell", "SELL", "sell", "S"):
+            return 3
+    return None
+
+
+def generate_combo_hold_std(combo_name: str, combos_cfg: dict = None) -> bool:
+    """把组合内各源账户的 hold-std-{源}.json 按各自 ratio 合成 hold-std-{组合名}.json。
+
+    规则：
+      · 各源按自身 ratio 缩放：>0 正向缩放（源>0 时至少 1 手）；<0 反向（对冲）后乘 |ratio|；
+        ==0 该源本轮不参与。
+      · 同一合约多空【净额对冲】：多空相抵，只保留净头寸方向与手数。
+      · 输出行格式与 compare_orders.generate_hold_std 一致：{"合约","买/卖","手数"}。
+
+    安全兜底：任一被引用的源 hold-std 文件缺失/读取失败时，【不覆盖】已有组合文件
+    （保留上一轮结果），避免因单个源导出失败导致组合被部分合并而误平仓。
+    """
+    if combos_cfg is None:
+        combos_cfg = _get_combos_config()
+    combo = (combos_cfg or {}).get(combo_name)
+    if not isinstance(combo, dict):
+        return False
+    sources = combo.get("sources") or []
+    if not sources:
+        logger.warning("[组合] %s 未配置 sources，跳过", combo_name)
+        return False
+
+    long_qty: Dict[str, int] = {}
+    short_qty: Dict[str, int] = {}
+    contributing = 0
+    for _s in sources:
+        if not isinstance(_s, dict):
+            continue
+        acct = str(_s.get("account") or "").strip()
+        if not acct:
+            continue
+        ratio = _get_combo_source_ratio(_s)
+        src_path = os.path.join(_CURR_DIR, f"hold-std-{acct}.json")
+        if not os.path.exists(src_path):
+            logger.warning(
+                "[组合] %s 引用的源 %s 的 %s 不存在，本轮不更新组合文件（保留上一轮）",
+                combo_name, acct, os.path.basename(src_path),
+            )
+            return False
+        try:
+            with open(src_path, "r", encoding="utf-8") as f:
+                rows = json.load(f)
+        except Exception as e:
+            logger.warning(
+                "[组合] %s 读取源 %s 持仓失败: %s，本轮不更新组合文件（保留上一轮）",
+                combo_name, acct, e,
+            )
+            return False
+        if not isinstance(rows, list):
+            logger.warning("[组合] %s 源 %s 持仓格式异常（非列表），本轮不更新组合文件", combo_name, acct)
+            return False
+        if ratio == 0:
+            # 该源本轮不参与组合（等价于"这条腿不贡献持仓"）
+            continue
+        contributing += 1
+        abs_r = abs(ratio)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            contract = _combo_extract_contract(row)
+            if not contract:
+                continue
+            vol = _combo_extract_volume(row)
+            if vol <= 0:
+                continue
+            src_dir = _combo_extract_direction(row)
+            if src_dir is None:
+                continue
+            if ratio > 0:
+                tgt_dir = src_dir
+                qty = max(1, int(round(vol * ratio)))
+            else:
+                tgt_dir = 3 if src_dir == 2 else 2
+                qty = int(round(vol * abs_r))
+            if qty <= 0:
+                continue
+            if tgt_dir == 2:
+                long_qty[contract] = long_qty.get(contract, 0) + qty
+            else:
+                short_qty[contract] = short_qty.get(contract, 0) + qty
+
+    # 净额对冲：同一合约的多空相抵，只保留净头寸方向
+    result_rows: list = []
+    for contract in sorted(set(long_qty) | set(short_qty)):
+        net = long_qty.get(contract, 0) - short_qty.get(contract, 0)
+        if net > 0:
+            result_rows.append({"合约": contract, "买/卖": "买", "手数": net})
+        elif net < 0:
+            result_rows.append({"合约": contract, "买/卖": "卖", "手数": -net})
+
+    output_path = os.path.join(_CURR_DIR, f"hold-std-{combo_name}.json")
+    tmp_path = f"{output_path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(result_rows, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, output_path)
+    except Exception as e:
+        logger.error("[组合] %s 写入 %s 失败: %s", combo_name, os.path.basename(output_path), e)
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        return False
+    logger.info(
+        "[组合] %s：共 %d 个源（参与=%d）→ 净额后 %d 个合约 / %d 手 → %s",
+        combo_name, len([s for s in sources if isinstance(s, dict)]), contributing,
+        len(result_rows), sum(r["手数"] for r in result_rows), os.path.basename(output_path),
+    )
+    return True
+# ================================================================
 
 
 def build_target_conf(target: dict) -> dict:
@@ -1121,10 +1340,12 @@ _at_module = None  # 懒加载：在首次 _reload_account_targets 时绑定
 def _reload_account_targets_module():
     """reload account_targets.py，返回 ACCOUNT_TARGETS dict（CPU 优化：文件 stat 没变化不 reload）
 
+    同时把该文件里的 ACCOUNT_COMBOS 刷新到全局（组合策略热加载用）。
+
     加载失败（import error / reload error / 语法错误）时：回退到全局内存中的 ACCOUNT_TARGETS，
     不影响现有正在运行的同步线程。
     """
-    global ACCOUNT_TARGETS, _at_module
+    global ACCOUNT_TARGETS, ACCOUNT_COMBOS, _at_module
     # ============== CPU 优化：文件 stat 没变（mtime/size/inode）就跳过 py_compile + module exec ==============
     # account_targets.py 在三账号模式下每 10s 热加载一次，importlib.reload 的 py_compile + exec 是 CPU 大头
     # 绝大多数时间用户都没改这个文件，所以 stat 不变就直接返缓存 dict，完全不碰 importlib
@@ -1140,12 +1361,16 @@ def _reload_account_targets_module():
         if _file_path and os.path.exists(_file_path):
             _st = os.stat(_file_path)
             _sig = (int(_st.st_ino or 0), int(_st.st_size or 0), int(_st.st_mtime_ns if hasattr(_st, 'st_mtime_ns') else int(_st.st_mtime * 1_000_000_000)))
-            _cached = getattr(_reload_account_targets_module, '_cached', None) or (None, None, None)
-            _prev_sig, _prev_cfg, _prev_mod = _cached
+            _cached = getattr(_reload_account_targets_module, '_cached', None)
+            if not (isinstance(_cached, tuple) and len(_cached) == 4):
+                _cached = (None, None, None, None)
+            _prev_sig, _prev_cfg, _prev_combos, _prev_mod = _cached
             if _prev_sig and _prev_sig == _sig and isinstance(_prev_cfg, dict) and _prev_mod is not None:
                 _at_module = _prev_mod
                 if ACCOUNT_TARGETS is None or not ACCOUNT_TARGETS:
                     ACCOUNT_TARGETS = dict(_prev_cfg)
+                if isinstance(_prev_combos, dict):
+                    ACCOUNT_COMBOS = _prev_combos
                 return dict(_prev_cfg)
         else:
             _sig = None
@@ -1172,18 +1397,23 @@ def _reload_account_targets_module():
             e,
         )
         return dict(ACCOUNT_TARGETS or {})
-    # 成功 reload -> 覆盖全局 ACCOUNT_TARGETS 供其它链路（导出循环、主列表循环等）继续用
+    # 成功 reload -> 覆盖全局 ACCOUNT_TARGETS / ACCOUNT_COMBOS，
+    # 供其它链路（导出循环、主列表循环等）继续用
     new_cfg = getattr(_at_module_2, 'ACCOUNT_TARGETS', None) or {}
+    new_combos = getattr(_at_module_2, 'ACCOUNT_COMBOS', None)
+    if not isinstance(new_combos, dict):
+        new_combos = {}
     _at_module = _at_module_2
     if isinstance(new_cfg, dict):
         ACCOUNT_TARGETS = new_cfg
+    ACCOUNT_COMBOS = new_combos
     if _sig is not None:
         try:
             object.__setattr__(_reload_account_targets_module, '_cached',
-                               (_sig, dict(ACCOUNT_TARGETS or {}), _at_module_2))
+                               (_sig, dict(ACCOUNT_TARGETS or {}), dict(ACCOUNT_COMBOS or {}), _at_module_2))
         except Exception:
             try:
-                _reload_account_targets_module._cached = (_sig, dict(ACCOUNT_TARGETS or {}), _at_module_2)
+                _reload_account_targets_module._cached = (_sig, dict(ACCOUNT_TARGETS or {}), dict(ACCOUNT_COMBOS or {}), _at_module_2)
             except Exception:
                 pass
     return dict(ACCOUNT_TARGETS or {})
@@ -1192,18 +1422,34 @@ def _reload_account_targets_module():
 def _resolve_latest_target_config(source_account: str, user_id: str):
     """根据 (source_account, user_id) 从 account_targets.py 实时 reload 后取到最新配置。
 
+    source_account 既可以是 ACCOUNT_TARGETS 里的单源账户，也可以是 ACCOUNT_COMBOS 里的
+    「组合名」。两者的匹配域严格隔离：
+      · 单源：在 ACCOUNT_TARGETS[source_account] 列表内按 user_id 匹配；
+      · 组合：在 ACCOUNT_COMBOS[source_account]["targets"] 列表内按 user_id 匹配。
+    绝不在多个源/组合之间按 user_id 全局扫描，避免「单源串味」。
+
     返回 13-tuple:
       (ratio, exclude, allow_level, deny_products, min_qty_hand, min_notional,
        random_enabled, random_max_ms, passive_mode, passive_wait_seconds, allow_option,
        follow_new_only, matched_target)
     找不到匹配条目时 -> 返回全 None，调用方沿用旧值。
     """
+    _NONE13 = (None, None, None, None, None, None, None, None, None, None, None, None, None)
     targets_cfg = _reload_account_targets_module()
-    if not targets_cfg or not source_account or not user_id:
-        return None, None, None, None, None, None, None, None, None, None, None, None, None
-    target_list = targets_cfg.get(source_account) or []
+    combos_cfg = _get_combos_config()
+    if not source_account or not user_id:
+        return _NONE13
+
+    # 组合策略：按组合名精确命中，再在该组合自身的 targets 内匹配
+    if source_account in (combos_cfg or {}):
+        _combo = combos_cfg.get(source_account) or {}
+        target_list = _combo.get("targets") if isinstance(_combo, dict) else None
+    else:
+        if not targets_cfg:
+            return _NONE13
+        target_list = targets_cfg.get(source_account) or []
     if not isinstance(target_list, (list, tuple)):
-        return None, None, None, None, None, None, None, None, None, None, None, None, None
+        return _NONE13
     matched = None
     for t in target_list:
         if not isinstance(t, dict):
@@ -1212,7 +1458,7 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
             matched = t
             break
     if matched is None:
-        return None, None, None, None, None, None, None, None, None, None, None, None, None
+        return _NONE13
     ratio = _get_target_ratio(matched)
     exclude = _get_target_exclude(matched)
     allow_level = _get_target_allow_contract_level(matched)
@@ -1392,9 +1638,11 @@ def run_once() -> bool:
     try:
         import compare_orders
         hold_files_written = 0
-        if ACCOUNT_TARGETS:
+        _combos_cfg = _get_combos_config()
+        if ACCOUNT_TARGETS or _combos_cfg:
             # 多源账户模式：为每个源账户生成独立的 hold-std 文件
-            for source_account in ACCOUNT_TARGETS.keys():
+            # （含仅在组合里被引用的源账户，保证合并前各源文件都已就绪）
+            for source_account in _iter_hold_std_source_accounts():
                 output_path = os.path.join(_CURR_DIR, f"hold-std-{source_account}.json")
                 gen_ok = compare_orders.generate_hold_std(
                     account=source_account, output_path=output_path
@@ -1404,6 +1652,12 @@ def run_once() -> bool:
                     logger.info("标准持仓 %s 生成完成", os.path.basename(output_path))
                 else:
                     logger.warning("标准持仓 %s 生成失败", os.path.basename(output_path))
+            # 组合策略：把各源按各自 ratio 合并成 hold-std-{组合名}.json
+            for _combo_name in _combos_cfg.keys():
+                if generate_combo_hold_std(_combo_name, _combos_cfg):
+                    hold_files_written += 1
+                else:
+                    logger.warning("组合标准持仓 hold-std-%s.json 未更新（保留上一轮）", _combo_name)
         else:
             # 兼容旧模式：生成单个 hold-std.json
             gen_ok = compare_orders.generate_hold_std(account=ACCOUNT)
@@ -1423,10 +1677,12 @@ def run_once() -> bool:
     hold_gen_cost = time.time() - t_gen_start
     hold_paths_for_log = []
     try:
-        if ACCOUNT_TARGETS:
-            for sa in ACCOUNT_TARGETS.keys():
+        if ACCOUNT_TARGETS or _get_combos_config():
+            for sa in _iter_hold_std_source_accounts():
                 p = os.path.join(_CURR_DIR, f"hold-std-{sa}.json")
                 hold_paths_for_log.append(p)
+            for _cn in _get_combos_config().keys():
+                hold_paths_for_log.append(os.path.join(_CURR_DIR, f"hold-std-{_cn}.json"))
         else:
             hold_paths_for_log.append(os.path.join(_CURR_DIR, "hold-std.json"))
     except Exception:
@@ -1683,16 +1939,21 @@ def main():
 
     # 根据配置确定要处理的源账户及其目标账户
     source_account_jobs = get_source_accounts()
-    if not source_account_jobs:
-        # 没有配置任何映射，回退到旧模式
+    if not source_account_jobs and not get_combo_jobs():
+        # 既没有源账户映射、也没有组合配置，回退到旧模式
         logger.info("未配置多账户映射，将使用默认单账户模式 (ACCOUNT=%s)", ACCOUNT)
         source_account_jobs = [(ACCOUNT, [{}])]
+    elif not source_account_jobs:
+        # 只配置了组合、没有单源映射：不启用默认单账户模式，只跑组合
+        logger.info("未配置单源映射，仅运行组合策略任务")
 
     # 生成每个源账户的 hold-std 文件
     if export_ok:
         try:
             import compare_orders
+            _seen_src = set()
             for source_account, targets in source_account_jobs:
+                _seen_src.add(source_account)
                 if not targets or (len(targets) == 1 and not targets[0].get("user_id")):
                     # 默认单账户模式：使用原来的 hold-std.json
                     output_path = os.path.join(_CURR_DIR, "hold-std.json")
@@ -1713,6 +1974,27 @@ def main():
                         logger.info(">>> 已更新套利对子文件 arb-pairs.json（源账户 %s）", source_account)
                 except Exception as _arb_e:
                     logger.warning("识别套利对子失败（不影响同步）: %s", _arb_e)
+
+            # 组合策略：为「仅在组合里被引用」的源账户补生成 hold-std（合并前需就绪）
+            for source_account in _combo_source_accounts():
+                if source_account in _seen_src:
+                    continue
+                output_path = os.path.join(_CURR_DIR, f"hold-std-{source_account}.json")
+                gen_ok = compare_orders.generate_hold_std(
+                    account=source_account, output_path=output_path
+                )
+                if gen_ok and os.path.exists(output_path):
+                    with open(output_path, 'r', encoding='utf-8') as f:
+                        hold_rows = json.load(f)
+                    logger.info("[组合源] %s 共 %d 条记录", os.path.basename(output_path), len(hold_rows))
+                try:
+                    compare_orders.generate_arb_pairs(account=source_account)
+                except Exception as _arb_e:
+                    logger.warning("[组合源] 识别套利对子失败（不影响同步）: %s", _arb_e)
+
+            # 组合策略：把各源按各自 ratio 合并成 hold-std-{组合名}.json
+            for _combo_name in _get_combos_config().keys():
+                generate_combo_hold_std(_combo_name)
         except Exception as e:
             logger.error("生成持仓文件失败: %s", e)
 
@@ -1849,6 +2131,17 @@ def main():
     for source_account, targets in source_account_jobs:
         for target in targets:
             sync_jobs.append((source_account, target))
+
+    # 组合策略任务：每个组合的每个目标账户作为一个任务。
+    # 组合名作为「合成源账户」传入，其 hold-std 为 hold-std-{组合名}.json，
+    # 热加载解析器也能按「组合名」精确命中所属组合，避免单源串味。
+    for _combo_name, _combo in get_combo_jobs():
+        _combo_targets = _combo.get("targets") if isinstance(_combo, dict) else None
+        for target in (_combo_targets or []):
+            if isinstance(target, dict) and target.get("user_id"):
+                sync_jobs.append((_combo_name, target))
+            elif isinstance(target, dict):
+                logger.warning("[组合] %s 的某个 target 缺少 user_id，已跳过", _combo_name)
 
     # 预创建所有同步线程对象
     sync_threads = []
