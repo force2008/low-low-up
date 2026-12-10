@@ -57,7 +57,7 @@ if "%ENV_ARG%"=="" set "ENV_ARG=online"
 REM Extra startup arguments for run_pipeline.py (appended after the env arg).
 REM --first-sync-delay 60: wait 60s after launch before the first sync, so the
 REM CTP login / market-data subscription has time to finish before we diff.
-set "PY_EXTRA_ARGS=--first-sync-delay 65"
+set "PY_EXTRA_ARGS=--first-sync-delay 10"
 
 echo [%date% %time%] launcher start: python="%PYTHON_EXE%" script="%PIPELINE_SCRIPT%" env="%ENV_ARG%" extra="%PY_EXTRA_ARGS%"
 
