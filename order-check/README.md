@@ -112,6 +112,45 @@ python run_pipeline.py
 
 按 `Ctrl+C` 即可。
 
+## 命令行参数（run_pipeline.py）
+
+启动时支持的参数如下（`env` 为**位置参数**，必须写在最前面；其余均为可选，顺序不限）：
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `env`（位置参数） | `7x24` | CTP 环境名，取值需在 `config/config.py` 的 `envs` 中：`online` / `simu` / `7x24`。不传时依次回退到环境变量 `CTP_ENV`，最后回退 `7x24`。 |
+| `--ratio <数值>` | `1.0` | 全局持仓同步比例。目标账户未单独配置 `ratio` 时生效：`1.0`=全仓；`0.5`=半仓；`0`=清仓（目标持仓全部置 0 并平掉）；负数=对冲（方向反转后乘 \|ratio\|）。 |
+| `--force` | 关（提供即开启） | 非交易日也强制运行（跳过交易日检查）。 |
+| `--skip-time-check` | 关（提供即开启） | 跳过「交易时段」检查，允许非交易时段（周末 / 夜盘非连续段）运行。开发 / 测试用。 |
+| `--first-sync-delay <秒>` | `5` | 进程启动后先等 N 秒再做首次同步（等 CTP 登录 + 挂行情完成）。有效范围 `0~600`，超出回退默认。 |
+| `--max-login-wait <秒>` | `20` | `--first-sync-delay` 到点后，若登录回调仍未返回，最多再补等 N 秒，超时也直接进首轮同步（查仓失败走正常重试链路）。有效范围 `0~120`，超出回退默认。 |
+
+补充说明：
+
+- `--force` / `--skip-time-check` 任一成立，或环境为 `simu` / `7x24`，都会自动跳过交易时段限制。
+- 参数只影响**本次进程启动**；`--ratio` 是全局兜底值，各目标账户可在 `account_targets.py` 里单独配 `ratio` 覆盖（且支持每 10 秒热加载）。
+- 参数值非法 / 缺失 / 超范围时只打印 `[警告]` 并使用默认值，不影响启动。
+
+示例：
+
+```bash
+# 生产：online 环境正常运行
+python run_pipeline.py online
+
+# 开发/测试：非交易日 + 非交易时段也跑（强制运行）
+python run_pipeline.py online --force --skip-time-check
+
+# 临时半仓跟单
+python run_pipeline.py online --ratio 0.5
+
+# 走环境变量指定环境
+set CTP_ENV=online
+python run_pipeline.py
+
+# 启动后等 2 秒首发同步，登录最多补等 10 秒
+python run_pipeline.py online --first-sync-delay 2 --max-login-wait 10
+```
+
 ## 交易逻辑说明
 
 | 场景 | 行为 |

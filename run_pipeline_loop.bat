@@ -19,6 +19,8 @@ REM The marker is deleted right before every launch, so finding it
 REM afterwards proves the just-finished run wrote it itself.
 REM
 REM Usage: run_pipeline_loop.bat [online|simu|7x24]   (default online)
+REM   Args given here are forwarded to run_pipeline.py; PY_EXTRA_ARGS below
+REM   is always appended (currently "--first-sync-delay 60").
 REM
 REM NOTE: keep this file ASCII-only -- cmd.exe runs it under the
 REM       OEM code page and non-ASCII bytes here are risky.
@@ -52,13 +54,18 @@ set "DONE_MARKER=order-check\logs\.pipeline_done"
 set "ENV_ARG=%*"
 if "%ENV_ARG%"=="" set "ENV_ARG=online"
 
-echo [%date% %time%] launcher start: python="%PYTHON_EXE%" script="%PIPELINE_SCRIPT%" env="%ENV_ARG%"
+REM Extra startup arguments for run_pipeline.py (appended after the env arg).
+REM --first-sync-delay 60: wait 60s after launch before the first sync, so the
+REM CTP login / market-data subscription has time to finish before we diff.
+set "PY_EXTRA_ARGS=--first-sync-delay 65"
+
+echo [%date% %time%] launcher start: python="%PYTHON_EXE%" script="%PIPELINE_SCRIPT%" env="%ENV_ARG%" extra="%PY_EXTRA_ARGS%"
 
 :loop
 REM Clear the marker first: only a marker written by THIS run counts
 del /q "%DONE_MARKER%" >nul 2>nul
 echo [%date% %time%] starting pipeline ...
-"%PYTHON_EXE%" "%PIPELINE_SCRIPT%" %ENV_ARG%
+"%PYTHON_EXE%" "%PIPELINE_SCRIPT%" %ENV_ARG% %PY_EXTRA_ARGS%
 set "RC=%ERRORLEVEL%"
 echo [%date% %time%] pipeline exited, code=%RC%
 
