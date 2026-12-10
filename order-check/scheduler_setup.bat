@@ -14,10 +14,12 @@ schtasks /delete /tn "LowLowUp_PM_Start" /f 2>nul
 schtasks /delete /tn "LowLowUp_Night_Start" /f 2>nul
 
 REM Set Python path
-set PYTHON_PATH=C:\ProgramData\miniconda3\envs\python310\python.exe
+set PYTHON_PATH=D:\Miniconda\envs\python310\python.exe
 
 REM Unified entry: run_pipeline_loop.bat (auto-restart on abnormal exit; stop after normal session close)
-set WRAPPER_PATH=C:\projects\low-low-up\run_pipeline_loop.bat
+REM Resolve repo root dynamically (this script lives in order-check\, go up one level)
+for %%I in ("%~dp0..") do set "REPO_ROOT=%%~fI"
+set "WRAPPER_PATH=%REPO_ROOT%\run_pipeline_loop.bat"
 
 REM Session 1: 08:59 AM start
 echo Creating session 1 task (08:59)...
