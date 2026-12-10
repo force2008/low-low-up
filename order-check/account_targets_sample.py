@@ -155,13 +155,25 @@
          {"user_id": "A", "password": "...", "ration": 2, "followNewOnly": 1, "followNewOnlyPerTarget": 1},
          {"user_id": "B", "password": "...", "ration": 2, "followNewOnly": 1, "followNewOnlyPerTarget": 1},
 
+  14) arbNoFollow / arb_no_follow
+     语义：【套利不跟单】。命中「已识别套利对子」两腿时，是否不跟单（详见下方【套利对子跟单】）。
+     默认：0 / False —— 命中对子两腿时**豁免「非主流通合约」过滤并正常跟单**（保持原行为，
+                       避免 MA702 这类次次主力腿被误剔，导致对冲被打破）。
+     写 1 / True 时 —— 命中对子两腿时**不跟单**：目标持仓直接剔除这两腿；
+                       若目标账户此前已跟过、现已持有这两腿老仓，会被判为「超额」走正常平仓
+                       分支平掉，之后永不再跟这两腿（套利对子完全交回源账户自己管理）。
+     写法：arbNoFollow=1 / "1" / "true" / "yes" / "on" 均视为开启；0 / "false" / "no" / "off" 视为关闭。
+     注意：可热加载（改完本文件后最多 10 秒自动生效，无需重启 pipeline）。
+     例：{"user_id": "yq02", "password": "...", "ratio": 1, "arbNoFollow": 1},
+
   ------------------------------------------------------------------
-  【套利对子跟单】（自动识别，无需在本文件配置）
+  【套利对子跟单】（对子自动识别，无需在本文件配置；是否跟单由第 14 条 arbNoFollow 控制）
      源账户如果用郑商所套利指令（如 SPD MA701&MA702），柜台会落成两条分腿持仓
      （买 MA701 + 卖 MA702）。系统会自动从源账户的「所有委托」CSV 中识别 SPD 对子，
-     写入 arb-pairs.json；凡「对子两腿同时存在且方向相反」的合约，自动**豁免
-     「非主流通合约」过滤**（避免 MA702 这类次次主力腿被剔除，导致对冲被打破），
-     再按两腿分别下普通委托（买 MA701 / 卖 MA702）。
+     写入 arb-pairs.json；凡「对子两腿同时存在且方向相反」的合约：
+       · 默认（arbNoFollow 未开）：自动**豁免「非主流通合约」过滤**（避免 MA702 这类次次主力
+         腿被剔除，导致对冲被打破），再按两腿分别下普通委托（买 MA701 / 卖 MA702）。
+       · arbNoFollow=1：这两腿**不跟单**（从目标持仓剔除；老仓会被平掉），详见第 14 条。
      说明：识别是自动的，无需在此配置；如需手工维护，直接编辑 order-check/arb-pairs.json。
 
   ------------------------------------------------------------------
@@ -269,7 +281,8 @@
     只保留净头寸方向与手数（例：A 多 2 手 rb、B 空 1 手 rb → 组合 多 1 手 rb）。
   - targets[]：承载该组合的跟单（目标）账户，字段与 ACCOUNT_TARGETS 的
     目标项完全一致（支持 ratio / exclude / deny / allow_level / min_qty_hand /
-    min_notional / passive* / followNewOnly / followNewOnlyPerTarget / allowOption 等）。
+    min_notional / passive* / followNewOnly / followNewOnlyPerTarget / allowOption /
+    arbNoFollow 等）。
     这里的 ratio 是对「合并后的组合持仓」再整体缩放/清仓/对冲，通常填 1。
 
 示例（把 chao1106 按 2 倍、yang1117 按 3 倍组合，跟到 sxk0812）：

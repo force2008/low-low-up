@@ -1333,9 +1333,42 @@ def _get_target_follow_new_only_per_target(target: dict) -> bool:
     return False
 
 
+def _get_target_arb_no_follow(target: dict) -> bool:
+    """获取目标账户的「套利不跟单」开关。
+
+    支持字段：arbNoFollow / arb_no_follow（布尔、0/1、或 "1"/"true"/"on"/"yes" 字符串）。
+    未配置时回退默认 False —— 保持原行为：命中已识别套利对子两腿时，豁免「非主流通合约」
+    过滤并正常跟单（防远月腿被误剔导致对冲被打破）。
+
+    True 时：命中已识别套利对子（arb-pairs.json，由源账户「所有委托」里的 SPD 对子识别）
+    两腿时**不跟单** —— 目标持仓剔除这两腿；目标账户若已持这两腿老仓，会被判为「超额」
+    走正常平仓分支平掉，之后永不再跟。
+    """
+    raw = None
+    for key in ("arbNoFollow", "arb_no_follow"):
+        if key in target and target[key] is not None:
+            raw = target[key]
+            break
+    if raw is None:
+        return False
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    s = str(raw).strip().lower()
+    if s in ("1", "true", "yes", "on", "开启", "启用"):
+        return True
+    if s in ("0", "false", "no", "off", "关闭", "禁用"):
+        return False
+    logger.warning(
+        "[arb_no_follow] 目标账户 %s 的 arbNoFollow=%r 无法识别，按默认 False（套利两腿豁免过滤并正常跟单）处理",
+        target.get("user_id", "unknown"), raw,
+    )
+    return False
+
+
 # 热加载 account_targets 的模块引用（不要用 import 多次，始终 reload 这个模块对象）
 _at_module = None  # 懒加载：在首次 _reload_account_targets 时绑定
-
 
 def _reload_account_targets_module():
     """reload account_targets.py，返回 ACCOUNT_TARGETS dict（CPU 优化：文件 stat 没变化不 reload）
@@ -1428,17 +1461,17 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
       · 组合：在 ACCOUNT_COMBOS[source_account]["targets"] 列表内按 user_id 匹配。
     绝不在多个源/组合之间按 user_id 全局扫描，避免「单源串味」。
 
-    返回 13-tuple:
+    返回 14-tuple:
       (ratio, exclude, allow_level, deny_products, min_qty_hand, min_notional,
        random_enabled, random_max_ms, passive_mode, passive_wait_seconds, allow_option,
-       follow_new_only, matched_target)
+       follow_new_only, arb_no_follow, matched_target)
     找不到匹配条目时 -> 返回全 None，调用方沿用旧值。
     """
-    _NONE13 = (None, None, None, None, None, None, None, None, None, None, None, None, None)
+    _NONE14 = (None, None, None, None, None, None, None, None, None, None, None, None, None, None)
     targets_cfg = _reload_account_targets_module()
     combos_cfg = _get_combos_config()
     if not source_account or not user_id:
-        return _NONE13
+        return _NONE14
 
     # 组合策略：按组合名精确命中，再在该组合自身的 targets 内匹配
     if source_account in (combos_cfg or {}):
@@ -1446,10 +1479,10 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
         target_list = _combo.get("targets") if isinstance(_combo, dict) else None
     else:
         if not targets_cfg:
-            return _NONE13
+            return _NONE14
         target_list = targets_cfg.get(source_account) or []
     if not isinstance(target_list, (list, tuple)):
-        return _NONE13
+        return _NONE14
     matched = None
     for t in target_list:
         if not isinstance(t, dict):
@@ -1458,7 +1491,7 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
             matched = t
             break
     if matched is None:
-        return _NONE13
+        return _NONE14
     ratio = _get_target_ratio(matched)
     exclude = _get_target_exclude(matched)
     allow_level = _get_target_allow_contract_level(matched)
@@ -1469,9 +1502,10 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
     passive_mode, passive_wait_sec = _get_target_passive_config(matched)
     allow_option = _get_target_allow_option(matched)
     follow_new_only = _get_target_follow_new_only(matched)
+    arb_no_follow = _get_target_arb_no_follow(matched)
     return (ratio, exclude, allow_level, deny, min_qty, min_not,
             rnd_enabled, rnd_max_ms, passive_mode, passive_wait_sec, allow_option,
-            follow_new_only, matched)
+            follow_new_only, arb_no_follow, matched)
 
 
 # ==================== 线程间通信 ====================
@@ -2028,17 +2062,20 @@ def main():
                 allow_option = _get_target_allow_option(target)
                 follow_new_only = _get_target_follow_new_only(target)
                 follow_new_only_per_target = _get_target_follow_new_only_per_target(target)
+                arb_no_follow = _get_target_arb_no_follow(target)
                 hold_std_path = os.path.join(_CURR_DIR, f"hold-std-{source_account}.json")
                 logger.info(
                     "[同步][%s -> %s] 启动目标账户同步 (ratio=%s, exclude=%s, "
                     "allow_level=%s, deny=%s, min_qty=%s, min_notional=%s, "
                     "random_delay=%s@%sms, passive=%s@%ss(queueMax=%s/timeMax=%s), "
-                    "allow_option=%s, follow_new_only=%s, follow_new_only_per_target=%s)",
+                    "allow_option=%s, follow_new_only=%s, follow_new_only_per_target=%s, "
+                    "arb_no_follow=%s)",
                     source_account, user_id, ratio, exclude or '[]',
                     sorted(allow_level), sorted(deny_products), min_qty_hand, min_notional,
                     rnd_enabled, rnd_max_ms, passive_mode, passive_wait_sec,
                     p_weak_queue_max, p_weak_time_max, allow_option,
                     follow_new_only, follow_new_only_per_target,
+                    arb_no_follow,
                 )
             else:
                 # 回退到默认单账户模式
@@ -2057,6 +2094,7 @@ def main():
                 allow_option = False
                 follow_new_only = False
                 follow_new_only_per_target = False
+                arb_no_follow = False
                 hold_std_path = os.path.join(_CURR_DIR, "hold-std.json")
                 source_account = None
                 logger.info("[同步-default] 启动默认账户同步")
@@ -2096,6 +2134,7 @@ def main():
                         allow_option=allow_option,
                         follow_new_only=follow_new_only,
                         follow_new_only_per_target=follow_new_only_per_target,
+                        arb_no_follow=arb_no_follow,
                         main_by_product_path=os.path.join(
                             PROJECT_ROOT, "data", "contracts", "main_contracts_by_product.json",
                         ),

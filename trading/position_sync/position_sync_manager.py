@@ -95,6 +95,8 @@ def run_position_sync(
     follow_new_only: bool = False,
     # 只跟新增的基准粒度（False=按源账户共享；True=按目标账户各自独立）
     follow_new_only_per_target: bool = False,
+    # 套利不跟单：True=命中已识别套利对子两腿时不跟单（剔除并平掉老仓）；False=豁免非主流通过滤并正常跟单
+    arb_no_follow: bool = False,
     target_user_id: str = None,
     # 7x24/simu/--force/--skip-time-check：跳过交易时段限制，非开盘时间也能提交委托
     skip_trading_time_check: bool = False,
@@ -115,6 +117,7 @@ def run_position_sync(
         print(f"  passive_mode={passive_mode}, passive_wait_seconds={passive_wait_seconds}s")
         print(f"  passive_queue_max={passive_queue_max}手, passive_time_max={passive_time_max}s（弱队改吃单阈值，<=0 关闭）")
         print(f"  source_account={source_account}, follow_new_only={follow_new_only}")
+        print(f"  arb_no_follow={arb_no_follow}（True=命中套利对子两腿时不跟单）")
         print(f"  skip_trading_time_check={skip_trading_time_check}（7x24/simu/--force 模式建议=True）")
         mgr = PositionSyncManager(
             hold_std_path=hold_std_path,
@@ -140,6 +143,7 @@ def run_position_sync(
             source_account=source_account,
             follow_new_only=follow_new_only,
             follow_new_only_per_target=follow_new_only_per_target,
+            arb_no_follow=arb_no_follow,
             target_user_id=target_user_id,
             logger=logger,
         )
@@ -201,6 +205,8 @@ def run_position_sync_loop(
     # 只跟新增的基准粒度：False=按源账户共享一份（默认，兼容旧配置）；
     # True=按「源账户+目标账户」各自独立一份基准，新接入的目标账户从自己首轮起算。
     follow_new_only_per_target: bool = False,
+    # 套利不跟单：True=命中已识别套利对子两腿时不跟单（剔除并平掉老仓），可被热加载覆盖
+    arb_no_follow: bool = False,
     # 7x24/simu/--force/--skip-time-check：跳过交易时段限制，非开盘时间也能提交委托
     skip_trading_time_check: bool = False,
     # 【启动时首轮同步延迟】进程起来后，等多少秒再做首次 sync_and_trade（防止CTP登录还没完成就查仓超时）
@@ -248,10 +254,10 @@ def run_position_sync_loop(
         follow_new_only_per_target: 只跟新增的基准粒度（False=按源账户共享；True=按目标账户各自独立）
         source_account: 源账号，用于热加载定位 + 「只跟新增」基准文件名
         target_user_id: 目标账号，用于热加载定位 + 按目标账户独立时的基准文件名
-        runtime_config_resolver: callable(source, user) -> 13-tuple
+        runtime_config_resolver: callable(source, user) -> 14-tuple
                                  (ratio, exclude, allow_level, deny, min_qty, min_notional,
                                   rnd_enabled, rnd_max_ms, passive_mode, passive_wait_seconds,
-                                  allow_option, follow_new_only, matched_target)
+                                  allow_option, follow_new_only, arb_no_follow, matched_target)
                                  返回 None 表示保持当前值不变。
     Returns:
         bool: 是否正常结束
@@ -335,6 +341,7 @@ def run_position_sync_loop(
             source_account=source_account,
             follow_new_only=follow_new_only,
             follow_new_only_per_target=follow_new_only_per_target,
+            arb_no_follow=arb_no_follow,
             target_user_id=target_user_id,
             logger=logger,
         )
@@ -414,16 +421,17 @@ def run_position_sync_loop(
                     _last_reload_ts = _now
                     try:
                         _rr = runtime_config_resolver(source_account, target_user_id)
-                        # 解析函数返回 13-tuple (ratio, exclude, allow_level, deny,
+                        # 解析函数返回 14-tuple (ratio, exclude, allow_level, deny,
                         #                      min_qty, min_notional, rnd_enabled, rnd_max_ms,
                         #                      passive_mode, passive_wait_seconds, allow_option,
-                        #                      follow_new_only, matched)
+                        #                      follow_new_only, arb_no_follow, matched)
                         # 任一值为 None 表示保持当前值不变
-                        if isinstance(_rr, (tuple, list)) and len(_rr) >= 13:
+                        if isinstance(_rr, (tuple, list)) and len(_rr) >= 14:
                             (new_ratio, new_exclude, new_allow_level, new_deny,
                              new_min_qty, new_min_not, new_rnd_en, new_rnd_ms,
                              new_passive_mode, new_passive_wait_sec,
-                             new_allow_option, new_follow_new_only, _matched) = _rr
+                             new_allow_option, new_follow_new_only,
+                             new_arb_no_follow, _matched) = _rr
                             try:
                                 mgr.apply_runtime_target_config(
                                     position_ratio=new_ratio,
@@ -438,6 +446,7 @@ def run_position_sync_loop(
                                     passive_wait_seconds=new_passive_wait_sec,
                                     allow_option=new_allow_option,
                                     follow_new_only=new_follow_new_only,
+                                    arb_no_follow=new_arb_no_follow,
                                 )
                             except Exception as _ae:
                                 _log(f"[热更新] 应用配置异常: {_ae}")

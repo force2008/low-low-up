@@ -132,6 +132,11 @@ class PositionSyncManagerBase(CTdSpiBase):
         # True ：hold-baseline-{源账户}__{目标账户}.json —— 每个目标账户各自一份基准，
         #        新接入的目标账户从「自己首轮」起算，不受同源其它账户的基准快照影响。
         follow_new_only_per_target: bool = False,
+        # ---- 【套利不跟单】开关 ----
+        # False(默认)：命中已识别套利对子两腿时，豁免「非主流通合约」过滤并正常跟单（保持原行为）；
+        # True ：命中已识别套利对子两腿时，不跟单 —— 目标持仓剔除这两腿；目标账户若已持老仓，
+        #        会被判为「超额」走正常平仓分支平掉，之后永不再跟。
+        arb_no_follow: bool = False,
         # ---- 目标账户号（仅 follow_new_only_per_target=True 时用于拼接基准文件名）----
         target_user_id: str = None,
         # ---- 日志记录器（可选）----
@@ -258,6 +263,8 @@ class PositionSyncManagerBase(CTdSpiBase):
         # 基准粒度开关 + 目标账户号：决定 hold-baseline 文件名（见 data._baseline_path）
         self._follow_new_only_per_target: bool = bool(follow_new_only_per_target)
         self._target_user_id: Optional[str] = str(target_user_id).strip() if target_user_id else None
+        # 【套利不跟单】：True 时命中已识别套利对子两腿剔除不跟单（详见 __init__ 签名说明）
+        self._arb_no_follow: bool = bool(arb_no_follow)
 
         # ------------------------------------------------------------------
         # 9) 跳过交易时段检查（7x24/simu/--force/--skip-time-check 模式）
@@ -486,6 +493,7 @@ class PositionSyncManagerBase(CTdSpiBase):
         passive_wait_seconds=None,
         allow_option=None,
         follow_new_only=None,
+        arb_no_follow=None,
     ) -> dict:
         """运行时动态刷新 target 配置。
 
@@ -511,6 +519,7 @@ class PositionSyncManagerBase(CTdSpiBase):
         old_passive_wait = int(getattr(self, '_passive_wait_seconds', 300))
         old_allow_option = bool(getattr(self, '_allow_option', False))
         old_follow_new_only = bool(getattr(self, '_follow_new_only', False))
+        old_arb_no_follow = bool(getattr(self, '_arb_no_follow', False))
 
         ratio_status = 'kept'
         exclude_status = 'kept'
@@ -524,6 +533,7 @@ class PositionSyncManagerBase(CTdSpiBase):
         passive_wait_status = 'kept'
         allow_option_status = 'kept'
         follow_new_only_status = 'kept'
+        arb_no_follow_status = 'kept'
 
         # -------- 1. ratio --------
         if position_ratio is not None:
@@ -741,11 +751,33 @@ class PositionSyncManagerBase(CTdSpiBase):
                 self._follow_new_only = v
                 follow_new_only_status = 'changed'
 
+        # -------- 13. arb_no_follow（套利不跟单）--------
+        if arb_no_follow is not None:
+            if isinstance(arb_no_follow, bool):
+                v = arb_no_follow
+            elif isinstance(arb_no_follow, (int, float)):
+                v = bool(arb_no_follow)
+            elif isinstance(arb_no_follow, str):
+                s = arb_no_follow.strip().lower()
+                if s in ("1", "true", "yes", "on", "开启", "启用"):
+                    v = True
+                elif s in ("0", "false", "no", "off", "关闭", "禁用"):
+                    v = False
+                else:
+                    v = old_arb_no_follow
+            else:
+                v = old_arb_no_follow
+            if v == old_arb_no_follow:
+                arb_no_follow_status = 'unchanged'
+            else:
+                self._arb_no_follow = v
+                arb_no_follow_status = 'changed'
+
         changed_lst = [s for s in (
             ratio_status, exclude_status, allow_status, deny_status,
             min_qty_status, min_not_status, rnd_en_status, rnd_ms_status,
             passive_mode_status, passive_wait_status, allow_option_status,
-            follow_new_only_status,
+            follow_new_only_status, arb_no_follow_status,
         ) if s == 'changed']
         changed = len(changed_lst) > 0
         if changed:
@@ -762,6 +794,7 @@ class PositionSyncManagerBase(CTdSpiBase):
                 f"passive_wait {old_passive_wait}->{getattr(self, '_passive_wait_seconds', 300)} ({passive_wait_status})",
                 f"allow_option {old_allow_option}->{getattr(self, '_allow_option', False)} ({allow_option_status})",
                 f"follow_new_only {old_follow_new_only}->{getattr(self, '_follow_new_only', False)} ({follow_new_only_status})",
+                f"arb_no_follow {old_arb_no_follow}->{getattr(self, '_arb_no_follow', False)} ({arb_no_follow_status})",
             ]
             changed_lines = [ln for ln in lines if '(changed)' in ln]
             self.print(
@@ -782,6 +815,7 @@ class PositionSyncManagerBase(CTdSpiBase):
             'passive_wait': (getattr(self, '_passive_wait_seconds', 300), old_passive_wait, passive_wait_status),
             'allow_option': (getattr(self, '_allow_option', False), old_allow_option, allow_option_status),
             'follow_new_only': (getattr(self, '_follow_new_only', False), old_follow_new_only, follow_new_only_status),
+            'arb_no_follow': (getattr(self, '_arb_no_follow', False), old_arb_no_follow, arb_no_follow_status),
         }
 
     def _notify_async(self, text: str):

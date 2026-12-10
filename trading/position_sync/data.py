@@ -696,7 +696,7 @@ class PositionSyncManagerData:
                 exempt.add(a)
                 exempt.add(b)
         if exempt:
-            self.print(f"[套利对子] 源持仓中识别到成对对子两腿（方向相反）：{sorted(exempt)}，将豁免非主流通过滤")
+            self.print(f"[套利对子] 源持仓中识别到成对对子两腿（方向相反）：{sorted(exempt)}")
         return exempt
 
     def _parse_hold_std(self) -> Dict[Tuple[str, int], int]:
@@ -718,6 +718,8 @@ class PositionSyncManagerData:
         - 【只跟新增】(self._follow_new_only=True)：先对源持仓做「源基准相减」，只保留基准之上的新增部分；
           首次启用时自动快照当前源持仓为基准（hold-baseline-{源账户}.json）并本轮不跟。
         - 【套利对子】(arb-pairs.json)：两腿同时存在且方向相反时，豁免第 2 层非主流通过滤（防远月腿被误剔）。
+        - 【套利不跟单】(self._arb_no_follow=True)：命中已识别套利对子两腿时不跟单，直接从目标持仓剔除
+          （目标账户若已持这两腿老仓，会被判为"超额"走正常平仓分支平掉）。
         """
         # 清仓模式：直接空 dict，不做反探单过滤（清仓是要把所有持仓平掉，包括非主流通/黑名单品种）
         ratio = getattr(self, '_position_ratio', 1.0)
@@ -726,6 +728,8 @@ class PositionSyncManagerData:
             return {}
 
         follow_new_only = bool(getattr(self, '_follow_new_only', False))
+        # 【套利不跟单】：True 时命中套利对子两腿直接剔除（不跟单）；False 时保持「豁免非主流通过滤」的旧行为
+        arb_no_follow = bool(getattr(self, '_arb_no_follow', False))
 
         # 1) 先按源账户原始持仓聚合 ((合约, 源方向) -> 手数)；exclude/期权在此阶段就剔除
         src_agg: Dict[Tuple[str, int], int] = {}
@@ -798,14 +802,17 @@ class PositionSyncManagerData:
         if not getattr(self, '_main_by_product_loaded', False):
             self._load_main_by_product()
 
-        # 套利对子两腿豁免集合：从 arb-pairs.json（由「所有委托」里的 SPD 对子识别而来）
-        # 中找到「两腿都在源持仓中出现且方向相反」的合约，这些合约豁免第 2 层非主流通过滤。
+        # 套利对子两腿集合：从 arb-pairs.json（由「所有委托」里的 SPD 对子识别而来）
+        # 中找到「两腿都在源持仓中出现且方向相反」的合约。
+        #   · 默认：这些合约豁免第 2 层非主流通过滤（防远月腿被误剔导致对冲被打破）；
+        #   · arbNoFollow=True：这些合约直接剔除（不跟单）。
         arb_exempt = self._arb_exempt_contracts(src_agg)
 
         final_result: Dict[Tuple[str, int], int] = {}
         filtered_counts = {"deny": 0, "non_main": 0, "min_qty": 0, "min_notional": 0}
         exempt_non_main = 0
         arb_exempt_hit = 0
+        arb_no_follow_hit = 0
 
         for (contract, direction), qty in raw_result.items():
             if qty <= 0:
@@ -824,7 +831,15 @@ class PositionSyncManagerData:
 
             # 层2：非主流通合约 → 先估算 notional，再判断是否满足大豁免
             #     套利对子两腿例外：命中已识别对子的两腿直接豁免，避免远月腿（如 MA702）被误剔导致对冲被打破。
+            #     若开启 arbNoFollow，则命中对子两腿直接不跟单（剔除），不再豁免放行。
             if cu in arb_exempt:
+                if arb_no_follow:
+                    self.print(
+                        f"[套利不跟单] 剔除（{contract} {'买' if direction == 2 else '卖'} {qty}手 "
+                        f"命中已识别套利对子两腿，按 arbNoFollow 配置不跟单）"
+                    )
+                    arb_no_follow_hit += 1
+                    continue
                 arb_exempt_hit += 1
                 self.print(
                     f"[套利对子] {contract} {'买' if direction == 2 else '卖'} {qty}手 "
@@ -887,7 +902,7 @@ class PositionSyncManagerData:
                 f"缩放后未过滤={total_scaled_raw} 手 (ratio={ratio})"
             )
         self.print(base_mode_msg)
-        filter_applied = any(v > 0 for v in filtered_counts.values()) or exempt_non_main > 0 or arb_exempt_hit > 0
+        filter_applied = any(v > 0 for v in filtered_counts.values()) or exempt_non_main > 0 or arb_exempt_hit > 0 or arb_no_follow_hit > 0
         if filter_applied:
             parts = []
             if filtered_counts["deny"]:
@@ -902,6 +917,8 @@ class PositionSyncManagerData:
                 parts.append(f"成交额门槛剔除 {filtered_counts['min_notional']} 个合约")
             if arb_exempt_hit:
                 parts.append(f"套利对子两腿豁免 {arb_exempt_hit} 个合约")
+            if arb_no_follow_hit:
+                parts.append(f"套利不跟单剔除 {arb_no_follow_hit} 个合约")
             self.print(f"[反探单过滤] {'、'.join(parts)}；最终通过合约 {len(final_result)} 个，目标手数合计: {total_final}")
         elif len(raw_result) != len(final_result) or total_scaled_raw != total_final:
             self.print(
