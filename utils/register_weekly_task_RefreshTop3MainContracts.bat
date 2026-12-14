@@ -10,7 +10,7 @@ setlocal
 
 REM =================== CONFIG (safe to edit) ==========================
 set "TASKNAME=low-low-up_RefreshTop3MainContracts_Weekly"
-set "RUN_BAT=D:\projects\low-low-up\utils\refresh_top3_main_contracts.bat"
+set "RUN_BAT=C:\projects\low-low-up\utils\refresh_top3_main_contracts.bat"
 set "RUNAS_USER=%USERDOMAIN%\%USERNAME%"
 
 REM Schedule: weekly Monday 10:00. Change SCHEDULE_TIME=09:10 if you want earlier.
