@@ -16,7 +16,7 @@ rem    LOG_ROOT\1..12\2026-10-20\RHMonitor_2026-10-20 10-3[001].log
 rem  You can also drag a folder onto this .bat, or pass it as
 rem  the first argument, to override the path below.
 rem ============================================================
-set "LOG_ROOT=D:\Program Files\融航资管交易平台风控端\log_files\logfiles-2026"
+set "LOG_ROOT=C:\Program Files\融航资管交易平台风控端\log_files\logfiles-2026"
 if not "%~1"=="" set "LOG_ROOT=%~1"
 
 set "found=0"
@@ -35,6 +35,8 @@ for %%p in (
     WQ1017
     17156
     17882
+    17150
+    20424
 ) do (
     rem Delete account-named temp dirs only (e.g. yqj0929_td_23604, yqj0929_md).
     rem Do NOT use "*%%p.*" here - that would also match and delete .json data files.

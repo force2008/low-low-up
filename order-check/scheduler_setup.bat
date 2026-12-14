@@ -14,7 +14,7 @@ schtasks /delete /tn "LowLowUp_PM_Start" /f 2>nul
 schtasks /delete /tn "LowLowUp_Night_Start" /f 2>nul
 
 REM Set Python path
-set PYTHON_PATH=D:\Miniconda\envs\python310\python.exe
+set PYTHON_PATH=C:\ProgramData\miniconda3\envs\python310\python.exe
 
 REM Unified entry: run_pipeline_loop.bat (auto-restart on abnormal exit; stop after normal session close)
 REM Resolve repo root dynamically (this script lives in order-check\, go up one level)
@@ -23,15 +23,15 @@ set "WRAPPER_PATH=%REPO_ROOT%\run_pipeline_loop.bat"
 
 REM Session 1: 08:59 AM start
 echo Creating session 1 task (08:59)...
-schtasks /create /tn "LowLowUp_AM_Start" /tr "\"%WRAPPER_PATH%\" online" /sc DAILY /st 08:59 /f
+schtasks /create /tn "LowLowUp_AM_Start" /tr "\"%WRAPPER_PATH%\" online --first-sync-delay 5 " /sc DAILY /st 08:59 /f
 
 REM Session 2: 12:59 PM start
 echo Creating session 2 task (12:59)...
-schtasks /create /tn "LowLowUp_PM_Start" /tr "\"%WRAPPER_PATH%\" online" /sc DAILY /st 12:59 /f
+schtasks /create /tn "LowLowUp_PM_Start" /tr "\"%WRAPPER_PATH%\" online --first-sync-delay 5 " /sc DAILY /st 12:59 /f
 
 REM Session 3: 20:59 start
 echo Creating session 3 task (20:59)...
-schtasks /create /tn "LowLowUp_Night_Start" /tr "\"%WRAPPER_PATH%\" online" /sc DAILY /st 20:59 /f
+schtasks /create /tn "LowLowUp_Night_Start" /tr "\"%WRAPPER_PATH%\" online --first-sync-delay 5 " /sc DAILY /st 20:59 /f
 
 echo.
 echo =====================================================

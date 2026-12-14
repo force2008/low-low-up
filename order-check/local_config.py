@@ -18,17 +18,17 @@ EXPORT_MENU_POSITION = (64, 60) # "导出全部数据"菜单项
 # 浏览文件夹对话框中的文件夹点击序列
 # 按顺序依次点击，换电脑时修改这里即可
 FOLDER_CLICK_SEQUENCE = [
-    ("我的电脑", (573, 599)),
-    ("C盘", (598, 616)),
-    ("ronghang",(604, 618)),
-    ("data",  (625, 638)),
+    ("我的电脑", (463, 432)),
+    ("C盘", (484, 595)),
+    ("ronghang",(555, 609)),
+    ("data",  (571, 629)),
 ]
 
 # 按钮坐标
-SAVE_BUTTON_POSITION = (740, 678) # 保存对话框"确定"
-OK_BUTTON_POSITION =(722, 558)   # 导出完成确认弹框"确定"
+SAVE_BUTTON_POSITION = (675, 668) # 保存对话框"确定"
+OK_BUTTON_POSITION =(636, 555)   # 导出完成确认弹框"确定"
 
 # 其他常量
 EXPORT_DIALOG_TITLE = "导出数据"
 SAVE_DIALOG_TITLE = "浏览文件夹"
-DEFAULT_SAVE_PATH = r"D:\ronghang\data"
+DEFAULT_SAVE_PATH = r"C:\ronghang\data"
