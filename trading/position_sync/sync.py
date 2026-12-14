@@ -1025,21 +1025,27 @@ class PositionSyncManagerSync:
                         "跳过本轮同步，避免用跟单账户自身持仓覆盖标准仓"
                     )
                     return False
-                # 文件确实不存在 → 真正的首次建仓 bootstrap（账户 0 持仓时按标准仓跟单建仓）
+                # 文件确实不存在 → 只能走显式提供的 initial_positions.json 做首次建仓；
+                # 若该文件也不存在，则本轮不进行同步，等导出线程生成 hold-std 后再同步。
+                # 绝不能拿「跟单账户自己的 CTP 持仓」当标准仓，否则会把自身持仓
+                # 再乘一次 ratio，导致二次放大重复开仓。
                 initial_path = os.path.join(PROJECT_ROOT, "data", "initial_positions.json")
-                if os.path.exists(initial_path):
-                    try:
-                        with open(initial_path, "r", encoding="utf-8") as f:
-                            self._hold_std = json.load(f)
-                        self.print(f"[首次] 从 initial_positions.json 加载 {len(self._hold_std)} 条")
-                    except Exception as e:
-                        self.print(f"[错误] 加载 initial_positions.json 失败: {e}")
-                        self._hold_std = []
-                else:
-                    self._hold_std = self._positions_to_hold_std(positions)
+                if not os.path.exists(initial_path):
+                    self.print(
+                        "[错误] 找不到标准持仓文件 hold-std.json，且无 initial_positions.json，"
+                        "本轮不进行同步（避免用跟单账户自身持仓当标准仓造成二次放大开仓）"
+                    )
+                    return False
+                try:
+                    with open(initial_path, "r", encoding="utf-8") as f:
+                        self._hold_std = json.load(f)
+                    self.print(f"[首次] 从 initial_positions.json 加载 {len(self._hold_std)} 条")
+                except Exception as e:
+                    self.print(f"[错误] 加载 initial_positions.json 失败，本轮不进行同步: {e}")
+                    return False
 
                 if not self._hold_std:
-                    self.print("[错误] 无有效标准持仓")
+                    self.print("[错误] 无有效标准持仓，本轮不进行同步")
                     return False
                 self._save_hold_std()
             t_4_done = time.time()

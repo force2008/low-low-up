@@ -450,16 +450,18 @@ class PositionSyncManagerBase(CTdSpiBase):
 
         # 启动行情 API 订阅提供者作为行情查询回退
         # 部分生产柜台（如融航）不支持通过交易 API 查询深度行情，需要通过行情前置订阅
+        #
+        # 进程内共享：同一行情前置（md + broker_id）只建立一个行情连接。
+        # 多个目标账户的 manager 共享同一个 MdQuoteProvider（引用计数），避免各自
+        # 登录同一行情前置互相抢占连接（曾出现 5 实例并发登录 3 成功 2 超时）。
         self._md_provider: Optional[MdQuoteProvider] = None
         md_front = (conf or {}).get("md")
         if md_front:
             try:
-                self.print(f"[行情] 尝试启动行情API提供者: {md_front}")
-                self._md_provider = MdQuoteProvider(conf=conf, logger=self._logger)
-                # 让行情提供者的打印也走 PositionSyncManager 的日志
-                self._md_provider.print = self.print
+                self.print(f"[行情] 获取共享行情API提供者: {md_front}")
+                self._md_provider = MdQuoteProvider.get_shared(conf=conf, logger=self._logger)
                 if self._md_provider._login_ok:
-                    self.print("[行情] 行情API提供者启动成功")
+                    self.print("[行情] 行情API提供者已就绪（共享实例）")
                     # 注意：不要在 __init__ 阶段立刻批量订阅持仓合约，原因：
                     #  1) self._actual_positions 是 CTP 异步回调写入，此处首查大概率还未回调，订阅到的是个空集合；
                     #  2) 开仓需要的合约（target/hold_std 里的新合约）在 __init__ 这一刻根本不在持仓里，订阅不到；
@@ -468,7 +470,10 @@ class PositionSyncManagerBase(CTdSpiBase):
                     # 真正兜底的是两处：md_provider.get_quote prefer_cached=True 永远优先返回历史缓存，
                     # 以及 sync.py 平仓/开仓阶段 md 空时再从原始缓存锁里硬回退一次。
                 else:
-                    self.print(f"[行情] 行情API提供者登录未成功: {self._md_provider._login_error}")
+                    self.print(
+                        f"[行情] 共享行情API提供者尚未登录成功: {self._md_provider._login_error}"
+                        f"（后台已自动重试，登录成功后可自动恢复）"
+                    )
             except Exception as e:
                 self.print(f"[行情] 启动行情API提供者异常: {e}")
                 import traceback
@@ -2214,25 +2219,19 @@ class PositionSyncManagerBase(CTdSpiBase):
             super().__init__(conf=self._ctp_conf)
             # 重新启动监控线程
             self._start_replace_monitor()
-            # 重新启动行情提供者
-            if getattr(self, "_md_provider", None):
-                try:
-                    self._md_provider.shutdown()
-                except Exception:
-                    pass
-                self._md_provider = None
+            # 行情提供者与交易连接相互独立：行情实例由进程级共享缓存统一管理，
+            # 交易断线重连不重建行情实例；仅在缺失时补取共享实例。
             md_front = (self._ctp_conf or {}).get("md")
-            if md_front:
+            if md_front and not getattr(self, "_md_provider", None):
                 try:
-                    self.print(f"[行情] 重连后尝试启动行情API提供者: {md_front}")
-                    self._md_provider = MdQuoteProvider(conf=self._ctp_conf, logger=self._logger)
-                    self._md_provider.print = self.print
+                    self.print(f"[行情] 重连后获取共享行情API提供者: {md_front}")
+                    self._md_provider = MdQuoteProvider.get_shared(conf=self._ctp_conf, logger=self._logger)
                     if self._md_provider._login_ok:
-                        self.print("[行情] 重连后行情API提供者启动成功")
+                        self.print("[行情] 重连后共享行情API提供者已就绪")
                     else:
-                        self.print(f"[行情] 重连后行情API提供者登录未成功: {getattr(self._md_provider, '_login_error', '')}")
+                        self.print(f"[行情] 重连后共享行情API提供者尚未登录成功: {getattr(self._md_provider, '_login_error', '')}")
                 except Exception as e:
-                    self.print(f"[行情] 重连后启动行情API提供者异常: {e}")
+                    self.print(f"[行情] 重连后获取共享行情API提供者异常: {e}")
             self.print("[重连] CTP 断线重连完成")
             self._notify_async("✅ CTP 断线重连完成")
         except Exception as e:
@@ -2256,9 +2255,11 @@ class PositionSyncManagerBase(CTdSpiBase):
         self._flush_last_known_prices_now()
         if getattr(self, "_md_provider", None):
             try:
-                self._md_provider.shutdown()
+                # 共享实例：仅归还引用计数，引用归零时才真正释放底层行情 API，
+                # 避免其中一个 manager 退出就把其它 manager 共用的行情连接拆掉。
+                self._md_provider.release()
             except Exception as e:
-                self.print(f"[行情] 关闭行情API提供者异常: {e}")
+                self.print(f"[行情] 归还行情API提供者异常: {e}")
             self._md_provider = None
 
     def _start_replace_monitor(self):
