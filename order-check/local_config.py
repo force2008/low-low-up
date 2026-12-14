@@ -31,4 +31,4 @@ OK_BUTTON_POSITION =(636, 555)   # 导出完成确认弹框"确定"
 # 其他常量
 EXPORT_DIALOG_TITLE = "导出数据"
 SAVE_DIALOG_TITLE = "浏览文件夹"
-DEFAULT_SAVE_PATH = r"D:\ronghang\data"
+DEFAULT_SAVE_PATH = r"C:\ronghang\data"
