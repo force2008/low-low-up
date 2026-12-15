@@ -75,6 +75,7 @@ def run_position_sync(
     logger=None,
     position_ratio: float = 1.0,
     exclude_products=None,
+    exclude_contracts=None,
     allow_contract_level=None,
     deny_products=None,
     big_notional_exemption: float = 1_000_000,
@@ -110,6 +111,8 @@ def run_position_sync(
         print(f"  position_ratio={position_ratio}")
         if exclude_products:
             print(f"  exclude_products={list(exclude_products)}")
+        if exclude_contracts:
+            print(f"  exclude_contracts={list(exclude_contracts)}")
         if allow_contract_level:
             print(f"  allow_contract_level={sorted(allow_contract_level)}")
         if deny_products:
@@ -126,6 +129,7 @@ def run_position_sync(
             env_name=env_name,
             position_ratio=position_ratio,
             exclude_products=exclude_products,
+            exclude_contracts=exclude_contracts,
             allow_contract_level=allow_contract_level,
             deny_products=deny_products,
             big_notional_exemption=big_notional_exemption,
@@ -181,6 +185,7 @@ def run_position_sync_loop(
     stop_event=None,
     position_ratio: float = 1.0,
     exclude_products=None,
+    exclude_contracts=None,
     allow_contract_level=None,
     deny_products=None,
     big_notional_exemption: float = 1_000_000,
@@ -254,9 +259,10 @@ def run_position_sync_loop(
         follow_new_only_per_target: 只跟新增的基准粒度（False=按源账户共享；True=按目标账户各自独立）
         source_account: 源账号，用于热加载定位 + 「只跟新增」基准文件名
         target_user_id: 目标账号，用于热加载定位 + 按目标账户独立时的基准文件名
-        runtime_config_resolver: callable(source, user) -> 14-tuple
-                                 (ratio, exclude, allow_level, deny, min_qty, min_notional,
-                                  rnd_enabled, rnd_max_ms, passive_mode, passive_wait_seconds,
+        runtime_config_resolver: callable(source, user) -> 15-tuple
+                                 (ratio, exclude, exclude_contracts, allow_level, deny,
+                                  min_qty, min_notional, rnd_enabled, rnd_max_ms,
+                                  passive_mode, passive_wait_seconds,
                                   allow_option, follow_new_only, arb_no_follow, matched_target)
                                  返回 None 表示保持当前值不变。
     Returns:
@@ -283,6 +289,8 @@ def run_position_sync_loop(
         _log(f"  runtime_config_resolver={'enabled' if runtime_config_resolver else 'disabled'}")
         if exclude_products:
             _log(f"  exclude_products={list(exclude_products)}")
+        if exclude_contracts:
+            _log(f"  exclude_contracts={list(exclude_contracts)}")
         if allow_contract_level:
             _log(f"  allow_contract_level={sorted(allow_contract_level)}")
         if deny_products:
@@ -324,6 +332,7 @@ def run_position_sync_loop(
             env_name=env_name,
             position_ratio=position_ratio,
             exclude_products=exclude_products,
+            exclude_contracts=exclude_contracts,
             allow_contract_level=allow_contract_level,
             deny_products=deny_products,
             big_notional_exemption=big_notional_exemption,
@@ -421,13 +430,13 @@ def run_position_sync_loop(
                     _last_reload_ts = _now
                     try:
                         _rr = runtime_config_resolver(source_account, target_user_id)
-                        # 解析函数返回 14-tuple (ratio, exclude, allow_level, deny,
-                        #                      min_qty, min_notional, rnd_enabled, rnd_max_ms,
+                        # 解析函数返回 15-tuple (ratio, exclude, exclude_contracts, allow_level,
+                        #                      deny, min_qty, min_notional, rnd_enabled, rnd_max_ms,
                         #                      passive_mode, passive_wait_seconds, allow_option,
                         #                      follow_new_only, arb_no_follow, matched)
                         # 任一值为 None 表示保持当前值不变
-                        if isinstance(_rr, (tuple, list)) and len(_rr) >= 14:
-                            (new_ratio, new_exclude, new_allow_level, new_deny,
+                        if isinstance(_rr, (tuple, list)) and len(_rr) >= 15:
+                            (new_ratio, new_exclude, new_exclude_contracts, new_allow_level, new_deny,
                              new_min_qty, new_min_not, new_rnd_en, new_rnd_ms,
                              new_passive_mode, new_passive_wait_sec,
                              new_allow_option, new_follow_new_only,
@@ -436,6 +445,7 @@ def run_position_sync_loop(
                                 mgr.apply_runtime_target_config(
                                     position_ratio=new_ratio,
                                     exclude_products=new_exclude,
+                                    exclude_contracts=new_exclude_contracts,
                                     allow_contract_level=new_allow_level,
                                     deny_products=new_deny,
                                     min_qty_hand=new_min_qty,

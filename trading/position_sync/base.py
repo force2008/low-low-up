@@ -89,6 +89,7 @@ class PositionSyncManagerBase(CTdSpiBase):
         env_name: str = None,
         position_ratio: float = 1.0,
         exclude_products=None,
+        exclude_contracts=None,
         allow_contract_level=None,
         deny_products=None,
         big_notional_exemption: float = 1_000_000,
@@ -164,6 +165,19 @@ class PositionSyncManagerBase(CTdSpiBase):
             normalized = [_norm(x) for x in exclude_products if _norm(x)]
             if normalized:
                 self._exclude_products = set(normalized)
+
+        # 排除合约集合（全大写，精确合约代码）：双双跳过 —— 既不跟开、也不比对。
+        # 用法：exclude_contracts = {"AO2702", "SH2702"} —— 只有这两个合约被忽略，
+        #      同品种的其它月份合约（AO2703 等）不受影响。
+        # 场景：近期合约会限仓（临近交割月有持仓限额），按品种 exclude 会误伤同品种远月，
+        #       因此支持按「具体合约」精确屏蔽。
+        # 【关键】与 exclude 品种不同：excludeContracts 命中的实际老仓也**完全跳过**，
+        #       不会被当成「超额」触发自动平仓（交用户手工管理）；而 exclude 品种老仓会被自动平掉。
+        self._exclude_contracts: set = set()
+        if exclude_contracts:
+            normalized_c = [_norm(x) for x in exclude_contracts if _norm(x)]
+            if normalized_c:
+                self._exclude_contracts = set(normalized_c)
 
         # ---- 新增：反探单配置 ----
         # 1) allow_contract_level：只跟单的合约级别（main/main2/main3），默认 {"main","main2"}
@@ -428,6 +442,8 @@ class PositionSyncManagerBase(CTdSpiBase):
         self.print(f"[配置] 持仓同步比例: {self._position_ratio}")
         if self._exclude_products:
             self.print(f"[配置] 排除品种（不跟单/不比对）: {sorted(self._exclude_products)}")
+        if self._exclude_contracts:
+            self.print(f"[配置] 排除合约（不跟单/不比对）: {sorted(self._exclude_contracts)}")
         if self._allow_contract_level:
             self.print(f"[配置] 允许跟单合约级别: {sorted(self._allow_contract_level)}")
         if self._deny_products:
@@ -488,6 +504,7 @@ class PositionSyncManagerBase(CTdSpiBase):
         self,
         position_ratio=None,
         exclude_products=None,
+        exclude_contracts=None,
         allow_contract_level=None,
         deny_products=None,
         min_qty_hand=None,
@@ -514,6 +531,7 @@ class PositionSyncManagerBase(CTdSpiBase):
 
         old_ratio = float(self._position_ratio)
         old_exclude = set(self._exclude_products or set())
+        old_exclude_contracts = set(getattr(self, '_exclude_contracts', None) or set())
         old_allow = set(self._allow_contract_level or set())
         old_deny = set(self._deny_products or set())
         old_min_qty = self._min_qty_hand
@@ -528,6 +546,7 @@ class PositionSyncManagerBase(CTdSpiBase):
 
         ratio_status = 'kept'
         exclude_status = 'kept'
+        exclude_contracts_status = 'kept'
         allow_status = 'kept'
         deny_status = 'kept'
         min_qty_status = 'kept'
@@ -571,6 +590,24 @@ class PositionSyncManagerBase(CTdSpiBase):
             else:
                 self._exclude_products = new_set
                 exclude_status = 'changed'
+
+        # -------- 2b. exclude_contracts（精确合约屏蔽）--------
+        if exclude_contracts is not None:
+            normalized = []
+            try:
+                iterable = list(exclude_contracts)
+            except Exception:
+                iterable = []
+            for x in iterable:
+                s = _norm(x)
+                if s:
+                    normalized.append(s)
+            new_set = set(normalized)
+            if new_set == old_exclude_contracts:
+                exclude_contracts_status = 'unchanged'
+            else:
+                self._exclude_contracts = new_set
+                exclude_contracts_status = 'changed'
 
         # -------- 3. allow_contract_level --------
         if allow_contract_level is not None:
@@ -779,7 +816,7 @@ class PositionSyncManagerBase(CTdSpiBase):
                 arb_no_follow_status = 'changed'
 
         changed_lst = [s for s in (
-            ratio_status, exclude_status, allow_status, deny_status,
+            ratio_status, exclude_status, exclude_contracts_status, allow_status, deny_status,
             min_qty_status, min_not_status, rnd_en_status, rnd_ms_status,
             passive_mode_status, passive_wait_status, allow_option_status,
             follow_new_only_status, arb_no_follow_status,
@@ -789,6 +826,7 @@ class PositionSyncManagerBase(CTdSpiBase):
             lines = [
                 f"ratio {old_ratio}->{self._position_ratio} ({ratio_status})",
                 f"exclude {sorted(old_exclude)}->{sorted(self._exclude_products)} ({exclude_status})",
+                f"exclude_contracts {sorted(old_exclude_contracts)}->{sorted(getattr(self, '_exclude_contracts', set()))} ({exclude_contracts_status})",
                 f"allow {sorted(old_allow)}->{sorted(self._allow_contract_level)} ({allow_status})",
                 f"deny {sorted(old_deny)}->{sorted(self._deny_products)} ({deny_status})",
                 f"min_qty {old_min_qty}->{self._min_qty_hand} ({min_qty_status})",
@@ -810,6 +848,7 @@ class PositionSyncManagerBase(CTdSpiBase):
             'changed': changed,
             'ratio': (self._position_ratio, old_ratio, ratio_status),
             'exclude': (sorted(self._exclude_products or []), sorted(old_exclude or []), exclude_status),
+            'exclude_contracts': (sorted(getattr(self, '_exclude_contracts', set()) or []), sorted(old_exclude_contracts or []), exclude_contracts_status),
             'allow': (sorted(self._allow_contract_level or []), sorted(old_allow or []), allow_status),
             'deny': (sorted(self._deny_products or []), sorted(old_deny or []), deny_status),
             'min_qty': (self._min_qty_hand, old_min_qty, min_qty_status),

@@ -46,21 +46,50 @@ class PositionSyncManagerData:
             return ""
         return s.rstrip("0123456789")
 
-    def _is_contract_excluded(self, instrument_id_upper: str) -> bool:
-        """合约「品种前缀」命中任一排除品种即返回 True。
+    def _is_contract_directly_excluded(self, instrument_id_upper: str) -> bool:
+        """合约是否精确命中 excludeContracts（具体合约代码，全大写）。
 
-        例：排除 {"A","SC","FG"} ：
+        与品种级 exclude 的区别：仅匹配「精确合约」，同品种其它月份不受影响。
+        语义：完全双端跳过（不跟开、也不自动平仓，老仓交由用户手工管理）。
+        """
+        s = (instrument_id_upper or "").strip().upper()
+        if not s:
+            return False
+        excludes_contracts = getattr(self, '_exclude_contracts', None)
+        if not excludes_contracts:
+            return False
+        return s in {str(c).strip().upper() for c in excludes_contracts}
+
+    def _is_contract_excluded(self, instrument_id_upper: str) -> bool:
+        """合约命中任一排除项即返回 True（先精确合约，再品种前缀）。
+
+        两级匹配：
+          1) excludeContracts（精确合约代码，全大写）：SC2501 精确命中 {"SC2501"} 才排除，
+             同品种远月 SC2503 不受影响 —— 用于近期合约限仓等按合约屏蔽场景；
+          2) exclude（品种前缀）：SC2501 / SC2503 都会命中 {"SC"}。
+
+        注意：本方法返回 True 只表示「目标侧不跟开」；实际持仓侧是否跳过由调用方决定 ——
+          · exclude 品种：实际持仓仍参与对齐（老仓会被判为超额 → 平仓退出）；
+          · excludeContracts：实际持仓也跳过（不自动平仓，交用户手工管理），见 _aggregate_actual_positions。
+
+        例：排除品种 {"A","SC","FG"} + 排除合约 {"AO2702"}：
           A2509 → product="A" 命中；
           SC2501 / SC2503 → product="SC" 命中；
           FG501 / FG509 → product="FG" 命中；
-          AG2612 → product="AG" ≠ "A" → 不误杀（修复前 startswith("A") 会误杀）。
-          AL2611 → product="AL" ≠ "A" → 不误杀；
-          AU2610 → product="AU" ≠ "A" → 不误杀；
+          AG2612 → product="AG" ≠ "A" → 不误杀（修复前 startswith("A") 会误杀）；
+          AO2702 → 精确合约命中；AO2703 → 既不精确命中、product="AO" 也不在品种排除里 → 不排除。
         """
+        s = (instrument_id_upper or "").strip().upper()
+        if not s:
+            return False
+        # 1) 精确合约匹配（excludeContracts）
+        if self._is_contract_directly_excluded(s):
+            return True
+        # 2) 品种前缀匹配（exclude）
         excludes = getattr(self, '_exclude_products', None)
         if not excludes:
             return False
-        product = self._product_from_contract_upper(instrument_id_upper)
+        product = self._product_from_contract_upper(s)
         if not product:
             return False
         return product in {str(p).strip().upper() for p in excludes}
@@ -751,7 +780,7 @@ class PositionSyncManagerData:
                 continue
             if self._is_contract_excluded(contract):
                 excluded_original += volume
-                self.print(f"[exclude] 目标持仓跳过（{contract} 命中排除品种）: {direction_str} {volume}手")
+                self.print(f"[exclude] 目标持仓跳过（{contract} 命中排除品种/合约）: {direction_str} {volume}手")
                 continue
             # 期权默认不跟单（屏蔽源账户期权持仓）；目标账户配置 allowOption=1 才跟
             if self._is_option_contract(contract) and not self._option_allowed():
@@ -934,17 +963,21 @@ class PositionSyncManagerData:
         self._actual_positions（最近一次成功查仓发布的整份快照）。
 
         语义变更（2026-09-14 起）：
-          - exclude 品种 **不再从实际持仓侧剔除**。
-          - 含义：如果跟单账户里持有 exclude 老仓（例如 exclude=["SC"] 但账户有 SC 多 5 手），
-            这 5 手会保留在 actual dict 中参与对比；而 _parse_hold_std 对 exclude 品种
-            的目标持仓强制为 0（不跟开）→ 对比结果为 "超额 5 手" → 走平仓分支平掉。
-          - 平掉之后：目标=0、实际=0，后续永不复开；源侧再怎么开 exclude 品种也不会跟开。
+          - exclude 品种 **不再从实际持仓侧剔除**：如果跟单账户里持有 exclude 老仓
+            （例如 exclude=["SC"] 但账户有 SC 多 5 手），这 5 手会保留在 actual dict 中参与对比；
+            而 _parse_hold_std 对 exclude 品种的目标持仓强制为 0（不跟开）→ 对比结果为 "超额 5 手"
+            → 走平仓分支平掉。平掉之后目标=0、实际=0，后续永不复开。
+          - excludeContracts 合约 **双端完全跳过**：命中精确合约的实际持仓也直接从 actual dict 剔除，
+            不参与对比 —— 既不跟开、也不会被当成「超额」触发平仓，完全交给用户手工管理
+            （与期权屏蔽同语义）。原因：近期合约限仓场景下，用户希望自己手动处置这些老仓，
+            不希望跟单系统自动平掉。
 
-        期权（默认屏蔽）：与 exclude 不同，这里对期权做「双端跳过」——实际持仓里的期权也
-        不参与对比，既不跟开、也不会被当成「超额」触发平仓，完全交给用户手工管理。
+        期权（默认屏蔽）：同样做「双端跳过」——实际持仓里的期权也不参与对比，
+        既不跟开、也不会被当成「超额」触发平仓，完全交给用户手工管理。
         """
         result: Dict[Tuple[str, int], int] = {}
-        excluded_actual = 0  # 仅用于日志统计：命中 exclude 的实际持仓合计（这些仓位仍参与对齐，用于触发退出平仓）
+        excluded_actual = 0  # 仅用于日志统计：命中 exclude 品种的实际持仓合计（这些仓位仍参与对齐，用于触发退出平仓）
+        excluded_contract_actual = 0  # 仅用于日志统计：命中 excludeContracts 的实际持仓合计（不参与对齐、不自动平仓）
         option_actual = 0    # 仅用于日志统计：被屏蔽的期权实际持仓合计（不参与对齐）
         option_allowed = self._option_allowed()
         _src = positions if positions is not None else getattr(self, '_actual_positions', [])
@@ -956,6 +989,10 @@ class PositionSyncManagerData:
             if (not option_allowed) and self._is_option_contract(contract):
                 option_actual += volume
                 continue
+            # excludeContracts：双端完全跳过（不跟开、也不自动平仓，交用户手工管理）
+            if self._is_contract_directly_excluded(contract):
+                excluded_contract_actual += volume
+                continue
             key = (contract, pos["PosiDirection"])
             result[key] = result.get(key, 0) + volume
             if self._is_contract_excluded(contract):
@@ -964,6 +1001,11 @@ class PositionSyncManagerData:
             self.print(
                 f"[exclude] 检测到排除品种仍有实际持仓共 {excluded_actual} 手，"
                 f"将作为「超额」参与对齐（优先平仓退出，后续永不复开）"
+            )
+        if excluded_contract_actual > 0:
+            self.print(
+                f"[excludeContracts] 检测到排除合约实际持仓共 {excluded_contract_actual} 手，"
+                f"已跳过（不跟开也不自动平仓，交由用户手工管理）"
             )
         if option_actual > 0:
             self.print(

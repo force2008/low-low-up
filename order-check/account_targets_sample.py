@@ -21,7 +21,8 @@
       · 值 == 0：【清仓模式】目标持仓强制置 0，
         后续比对会判定为"实际持仓超额"，走平仓分支按限价挂单：
           多平 → 挂卖一价 BidPrice1；空平 → 挂买一价 AskPrice1。
-        所有已持有的跟单品都会被平掉，exclude 里的品种不受影响（两边都跳过，继续手工持有）。
+        所有已持有的持仓都会被平掉（包括 exclude 品种的老仓）；
+        如需让某几个合约的老仓保留不动，请改用 excludeContracts（见 1b）。
         清仓模式下会跳过「反探单过滤」的 deny/非主流通/min_qty/min_notional（因为要把现有持仓都平掉）。
       · 值 == -N，例如 -1 / -2 / -3.5：【对冲模式】
         取 source_account 原始持仓 hold-std-{source_account}.json：
@@ -36,13 +37,30 @@
   同名字段支持多种拼写（例如 allow_level = allow_contract_level，写哪个都行）：
 
   1) exclude / exclude_products / exclude_symbols
-     语义：该目标账户**完全不碰**的品种列表。
+     语义：该目标账户**不跟开**的品种列表（按品种前缀屏蔽）。
      写法：列表或逗号分隔字符串，例：exclude=["SC","FG"] 或 exclude="sc, FG"。
      命中规则：合约代码**品种前缀**匹配即跳过（大小写不敏感）。
-     效果（双端跳过，避免误平老仓）：
+     效果：
        ① 目标侧：hold-std 里该品种目标持仓不开仓；
-       ② 实际侧：CTP 端已有的该品种老持仓不参与对比（不会被当成"超额"触发强制平仓）。
-     ⇒ 这些品种完全由用户手工管理，跟单系统对它们"既不买也不卖"。
+       ② 实际侧：CTP 端已有的该品种老持仓**仍参与对比**——目标为 0 而实际 >0，
+          会被判为"超额"→ 走平仓分支**自动平掉**（与 ratio=0 清仓同样走被动排队挂单多赚滑点）；
+          平掉之后目标=0、实际=0，后续**永不复开**（源侧再开该品种也不会跟）。
+     ⇒ 目的：让这些品种逐步退出、之后不再跟。若希望老仓**保持原样、不自动平仓**
+       （完全交自己手动管理），请改用 1b) excludeContracts（按具体合约精确屏蔽）。
+
+  1b) excludeContracts / exclude_contracts
+     语义：按**具体合约代码**屏蔽（精确匹配，与上面的品种级 exclude 相互独立、可同时使用）。
+     写法：列表或逗号分隔字符串，例：excludeContracts=["ao2702","SH705"] 或 excludeContracts="ao2702, SH705"。
+     命中规则：合约代码**精确相等**（大小写不敏感）才跳过；同品种其它月份合约不受影响。
+     典型场景：**近期合约会限仓**（临近交割月有持仓限额）——用 exclude 按品种屏蔽会误伤同品种远月，
+       改用 excludeContracts 只屏蔽指定的近月合约，例如 excludeContracts=["ao2702"]
+       只屏蔽 ao2702，ao2703 仍正常跟单。
+     效果（双端完全跳过，与期权屏蔽同语义）：
+       ① 目标侧：hold-std 里该合约目标持仓不开仓；
+       ② 实际侧：CTP 端已有的该合约老持仓也**直接跳过、不参与对齐**——
+          **不会**被当成"超额"触发自动平仓，完全交由用户手工处置。
+     ⇒ 与 1) exclude 的关键区别：exclude 老仓会被自动平掉（超额→平仓退出），
+       excludeContracts 老仓**保持原样**，跟单系统对它"既不买也不卖"。
 
   2) allow_contract_level / allow_level / contract_level
      语义：只跟单哪些"级别的合约"。从 main_contracts_by_product.json 的 main / main2 / main3 / main4 里取具体合约代码。
@@ -55,8 +73,9 @@
      语义：品种级黑名单（冷门/不活跃品种，**任何情况都不开新仓**）。
      叠加规则：账号级 deny 会**追加**到 run_pipeline.py 顶部的 GLOBAL_DENY_PRODUCTS（已含 WR/FB/BB 等一批冷门）。
      例：deny=["WR","FB"] 或 deny="wr, fb"。
-     与 exclude 的区别：deny 只拦"开新仓"，如果账号里已经手工持有 WR 老仓且 WR 不在 exclude 里，
-       比对阶段会把这部分老仓当成"超额"触发平仓。若要 deny 且老仓也保留，请把 deny 的品种也写进 exclude。
+     与 exclude 的区别：deny 只拦"开新仓"；若账号里已持有该品种老仓，比对阶段会把这部分老仓
+       当成"超额"触发自动平仓（exclude 同样会平，两者都会让老仓逐步退出）。
+       若希望某些老仓**保持原样不动**，请把具体合约写进 1b) excludeContracts（按合约精确屏蔽，不自动平仓）。
      清仓模式(ratio=0) 下 deny 不生效（因为要把所有持仓都平掉，包括 deny 品种的老仓）。
 
   4) big_notional_exemption / big_exemption
@@ -196,7 +215,7 @@
         "WQ1017": [
             # 生产示例：yuqj0821 —— exclude + 反探单 7 字段完整写法
             # 说明：
-            #   · exclude=["SC","FG"]：手工持有 SC/FG，系统既不开也不平（双端跳过）；
+            #   · exclude=["SC","FG"]：不跟开 SC/FG；已持有的 SC/FG 老仓会被判"超额"自动平掉（逐步退出）；
             #   · allow_contract_level=["main","main2"]：只跟主力+次主力（防冷门月探单）；
             #   · deny=["WR","FB"]：额外把 WR/FB 加到黑名单（叠加全局 GLOBAL_DENY_PRODUCTS）；
             #   · min_qty_hand=1：单合约至少 1 手才跟（默认 1，一般不用改）；
@@ -243,9 +262,10 @@
     ]
   不要写成重复的 dict key，否则后面的会覆盖前面的。
 
-  deny 与 exclude 语义边界快速判断：
+  deny 与 exclude / excludeContracts 语义边界快速判断：
     · "这个品种我**永远不想跟单开新仓**，但老仓该平就平" → 写进 deny（或 GLOBAL_DENY_PRODUCTS）。
-    · "这个品种我**要自己手工管（既不跟开也不跟平）**" → 必须写进 exclude。
+    · "这个品种我**不跟开、且老仓也一并自动平掉**" → 写进 exclude。
+    · "这几个**具体合约**我**要自己手工管（既不跟开也不跟平）**" → 写进 excludeContracts。
 
 ======================================================================
 【组合策略】ACCOUNT_COMBOS（可选，独立于 ACCOUNT_TARGETS，互不影响）
@@ -280,9 +300,9 @@
   - 合并规则：各源按自身 ratio 缩放后，同一合约的多头与空头【净额对冲】，
     只保留净头寸方向与手数（例：A 多 2 手 rb、B 空 1 手 rb → 组合 多 1 手 rb）。
   - targets[]：承载该组合的跟单（目标）账户，字段与 ACCOUNT_TARGETS 的
-    目标项完全一致（支持 ratio / exclude / deny / allow_level / min_qty_hand /
-    min_notional / passive* / followNewOnly / followNewOnlyPerTarget / allowOption /
-    arbNoFollow 等）。
+    目标项完全一致（支持 ratio / exclude / excludeContracts / deny / allow_level /
+    min_qty_hand / min_notional / passive* / followNewOnly / followNewOnlyPerTarget /
+    allowOption / arbNoFollow 等）。
     这里的 ratio 是对「合并后的组合持仓」再整体缩放/清仓/对冲，通常填 1。
 
 示例（把 chao1106 按 2 倍、yang1117 按 3 倍组合，跟到 sxk0812）：

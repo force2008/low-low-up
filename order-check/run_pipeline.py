@@ -1059,6 +1059,48 @@ def _get_target_exclude(target: dict) -> list:
         return []
 
 
+def _get_target_exclude_contracts(target: dict) -> list:
+    """获取目标账户的排除合约列表（精确合约代码，已规范化全大写）。
+
+    支持字段：excludeContracts / exclude_contracts，任意一种均可；
+    值可以是逗号分隔字符串（如 "ao2702, SH705"）或列表（如 ["ao2702","SH705"]）；
+    空值或无法识别时返回空 list，表示不排除任何具体合约。
+
+    与 exclude（品种前缀）的区别：excludeContracts 只屏蔽「指定的具体合约」，
+    同品种的其它月份合约不受影响，适合近期合约限仓等按合约精确屏蔽的场景。
+    例：excludeContracts=["ao2702"] → 只屏蔽 ao2702，ao2703 仍正常跟单。
+    """
+    raw = None
+    for key in ("excludeContracts", "exclude_contracts"):
+        if key in target and target[key] is not None:
+            raw = target[key]
+            break
+    if raw is None:
+        return []
+
+    if isinstance(raw, str):
+        items = []
+        for chunk in raw.replace(',', ' ').replace(';', ' ').split():
+            chunk = chunk.strip()
+            if chunk:
+                items.append(chunk.upper())
+        return items
+
+    try:
+        items = []
+        for x in list(raw):
+            s = str(x).strip()
+            if s:
+                items.append(s.upper())
+        return items
+    except Exception as e:
+        logger.warning(
+            "[excludeContracts] 目标账户 %s 的 excludeContracts 配置解析失败: %s （原始值=%s），忽略排除",
+            target.get("user_id", "unknown"), e, raw,
+        )
+        return []
+
+
 def _get_target_allow_contract_level(target: dict) -> set:
     """获取目标账户的「允许跟单的合约级别」(set of str)。
 
@@ -1503,17 +1545,17 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
       · 组合：在 ACCOUNT_COMBOS[source_account]["targets"] 列表内按 user_id 匹配。
     绝不在多个源/组合之间按 user_id 全局扫描，避免「单源串味」。
 
-    返回 14-tuple:
-      (ratio, exclude, allow_level, deny_products, min_qty_hand, min_notional,
+    返回 15-tuple:
+      (ratio, exclude, exclude_contracts, allow_level, deny_products, min_qty_hand, min_notional,
        random_enabled, random_max_ms, passive_mode, passive_wait_seconds, allow_option,
        follow_new_only, arb_no_follow, matched_target)
     找不到匹配条目时 -> 返回全 None，调用方沿用旧值。
     """
-    _NONE14 = (None, None, None, None, None, None, None, None, None, None, None, None, None, None)
+    _NONE15 = (None, None, None, None, None, None, None, None, None, None, None, None, None, None, None)
     targets_cfg = _reload_account_targets_module()
     combos_cfg = _get_combos_config()
     if not source_account or not user_id:
-        return _NONE14
+        return _NONE15
 
     # 组合策略：按组合名精确命中，再在该组合自身的 targets 内匹配
     if source_account in (combos_cfg or {}):
@@ -1521,10 +1563,10 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
         target_list = _combo.get("targets") if isinstance(_combo, dict) else None
     else:
         if not targets_cfg:
-            return _NONE14
+            return _NONE15
         target_list = targets_cfg.get(source_account) or []
     if not isinstance(target_list, (list, tuple)):
-        return _NONE14
+        return _NONE15
     matched = None
     for t in target_list:
         if not isinstance(t, dict):
@@ -1533,9 +1575,10 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
             matched = t
             break
     if matched is None:
-        return _NONE14
+        return _NONE15
     ratio = _get_target_ratio(matched)
     exclude = _get_target_exclude(matched)
+    exclude_contracts = _get_target_exclude_contracts(matched)
     allow_level = _get_target_allow_contract_level(matched)
     deny = _get_target_deny_products(matched)
     min_qty = _get_target_min_qty_hand(matched)
@@ -1545,7 +1588,7 @@ def _resolve_latest_target_config(source_account: str, user_id: str):
     allow_option = _get_target_allow_option(matched)
     follow_new_only = _get_target_follow_new_only(matched)
     arb_no_follow = _get_target_arb_no_follow(matched)
-    return (ratio, exclude, allow_level, deny, min_qty, min_not,
+    return (ratio, exclude, exclude_contracts, allow_level, deny, min_qty, min_not,
             rnd_enabled, rnd_max_ms, passive_mode, passive_wait_sec, allow_option,
             follow_new_only, arb_no_follow, matched)
 
@@ -2094,6 +2137,7 @@ def main():
                 conf = build_target_conf(target)
                 ratio = _get_target_ratio(target)
                 exclude = _get_target_exclude(target)
+                exclude_contracts = _get_target_exclude_contracts(target)
                 allow_level = _get_target_allow_contract_level(target)
                 deny_products = _get_target_deny_products(target)
                 min_qty_hand = _get_target_min_qty_hand(target)
@@ -2108,11 +2152,13 @@ def main():
                 hold_std_path = os.path.join(_CURR_DIR, f"hold-std-{source_account}.json")
                 logger.info(
                     "[同步][%s -> %s] 启动目标账户同步 (ratio=%s, exclude=%s, "
+                    "exclude_contracts=%s, "
                     "allow_level=%s, deny=%s, min_qty=%s, min_notional=%s, "
                     "random_delay=%s@%sms, passive=%s@%ss(queueMax=%s/timeMax=%s), "
                     "allow_option=%s, follow_new_only=%s, follow_new_only_per_target=%s, "
                     "arb_no_follow=%s)",
                     source_account, user_id, ratio, exclude or '[]',
+                    exclude_contracts or '[]',
                     sorted(allow_level), sorted(deny_products), min_qty_hand, min_notional,
                     rnd_enabled, rnd_max_ms, passive_mode, passive_wait_sec,
                     p_weak_queue_max, p_weak_time_max, allow_option,
@@ -2126,6 +2172,7 @@ def main():
                 conf = None
                 ratio = POSITION_RATIO
                 exclude = []
+                exclude_contracts = []
                 allow_level = set(GLOBAL_ALLOW_CONTRACT_LEVEL)
                 deny_products = set(GLOBAL_DENY_PRODUCTS)
                 min_qty_hand = None
@@ -2162,6 +2209,7 @@ def main():
                         stop_event=shutdown_event,
                         position_ratio=ratio,
                         exclude_products=exclude,
+                        exclude_contracts=exclude_contracts,
                         allow_contract_level=allow_level,
                         deny_products=deny_products,
                         big_notional_exemption=BIG_NOTIONAL_EXEMPTION,
