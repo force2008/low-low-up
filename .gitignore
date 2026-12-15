@@ -45,6 +45,7 @@ kline_data/
 *.json
 !data/contracts/*.json
 !market-monitor/config.json
+!config/trade_date.json
 
 # Temp
 --help

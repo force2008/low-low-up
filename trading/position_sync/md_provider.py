@@ -3,6 +3,17 @@
 
 通过独立的行情前置（MdApi）订阅合约并缓存最新 tick，
 供 PositionSyncManager 统一获取行情（无论 simu 还是 online 柜台）。
+
+进程内共享：
+    同一行情前置（md 地址 + broker_id）在同一进程里只建立一个行情连接。
+    通过 ``MdQuoteProvider.get_shared(conf, logger)`` 取得共享实例，用 ``release()``
+    归还；引用计数归零时才真正释放底层 API。这样多个 PositionSyncManager
+    不会各自登录同一行情前置、互相抢占连接（曾出现 5 个实例并发登录，3 个成功、
+    2 个超时失败，导致对应账户整段拿不到行情）。
+
+登录失败自动重试：
+    首次登录超时/失败后不再直接释放 API 放弃，而是启动后台重试线程，周期性
+    重建行情 API 直到登录成功；登录成功后自动补订阅此前订阅过的合约。
 """
 
 import os
@@ -10,7 +21,7 @@ import shutil
 import threading
 import time
 from collections import deque
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import sys
 
@@ -27,7 +38,11 @@ _VOL_HIST_MAXLEN = 600
 
 
 class MdQuoteProvider(CMdSpiBase):
-    """通过 CTP 行情 API 订阅并缓存最新行情快照"""
+    """通过 CTP 行情 API 订阅并缓存最新行情快照（进程内按行情前置共享）"""
+
+    # 进程级共享注册表：key=(md 前置, broker_id) -> MdQuoteProvider
+    _registry_lock = threading.Lock()
+    _registry: Dict[Tuple[Optional[str], Optional[str]], "MdQuoteProvider"] = {}
 
     def __init__(self, conf=None, logger=None):
         # 日志出口：构造期（登录）就要能落日志，否则定时任务下行情握手过程全丢
@@ -42,6 +57,19 @@ class MdQuoteProvider(CMdSpiBase):
         self._login_event = threading.Event()
         self._login_ok = False
         self._login_error = ""
+
+        # 进程内共享 / 引用计数
+        self._ref_count = 1
+        self._shared_key: Optional[Tuple[Optional[str], Optional[str]]] = None
+
+        # 登录失败自动重试
+        self._api_lock = threading.Lock()
+        self._retry_lock = threading.Lock()
+        self._retry_thread: Optional[threading.Thread] = None
+        self._retry_stop_event = threading.Event()
+        self._retry_interval = 5      # 两次重试之间的间隔（秒）
+        self._retry_wait = 12         # 单次重试内等待登录回调的秒数
+        self._shut_down = False
 
         # 不调用 CMdSpiBase.__init__，自己控制流文件目录，避免多实例冲突
         mdapi.CThostFtdcMdSpi.__init__(self)
@@ -68,22 +96,14 @@ class MdQuoteProvider(CMdSpiBase):
         self.print(f" 用户: {self._user_id}")
 
         # 使用带进程 ID 的唯一流文件目录，避免同用户多实例或上次未正常退出时文件锁冲突
-        pid = os.getpid()
-        flat_dir = f"{self._user_id}_md_{pid}"
-        if os.path.exists(flat_dir):
-            try:
-                shutil.rmtree(flat_dir)
-            except Exception as e:
-                self.print(f"[MdQuoteProvider] 清理旧流目录失败: {e}")
-        os.makedirs(flat_dir, exist_ok=True)
-        flat_path = os.path.join(flat_dir, f"{self._user_id}_{pid}")
+        self._flat_dir, self._flat_path = self._build_flat_path()
 
         if not self._front:
             self._login_error = "配置中无行情前置地址"
             self.print(f"[MdQuoteProvider] {self._login_error}")
             return
 
-        self._api: mdapi.CThostFtdcMdApi = mdapi.CThostFtdcMdApi.CreateFtdcMdApi(flat_path)
+        self._api: Optional[mdapi.CThostFtdcMdApi] = mdapi.CThostFtdcMdApi.CreateFtdcMdApi(self._flat_path)
         self.print(f" API版本: {self._api.GetApiVersion()}")
 
         self._api.RegisterFront(self._front)
@@ -94,8 +114,51 @@ class MdQuoteProvider(CMdSpiBase):
         self.wait_login()
 
         if not self._is_login:
-            # 登录失败时立即释放 API，避免 CTP 在后台持续重连刷屏
-            self.print(f"[MdQuoteProvider] 行情登录未成功，释放 API: {self._login_error}")
+            # 首次登录未成功：不再直接释放 API 放弃，改为后台自动重试，
+            # 直到登录成功（成功后自动补订阅此前订阅过的合约）。
+            self.print(f"[MdQuoteProvider] 行情登录未成功（{self._login_error}），启动后台自动重试")
+            self._ensure_login_retry()
+
+    # ------------------------------------------------------------------
+    # 进程内共享实例
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _make_shared_key(conf) -> Tuple[Optional[str], Optional[str]]:
+        return (conf.get("md"), conf.get("broker_id"))
+
+    @classmethod
+    def get_shared(cls, conf=None, logger=None) -> "MdQuoteProvider":
+        """获取（必要时创建）进程内共享的行情实例。
+
+        同一行情前置（md + broker_id）在进程内只保留一个行情连接，引用计数 +1。
+        调用方用完务必 ``release()`` 归还，避免引用计数泄漏导致连接不释放。
+        """
+        if conf is None:
+            conf = config.get_env_config()
+        key = cls._make_shared_key(conf)
+        with cls._registry_lock:
+            inst = cls._registry.get(key)
+            if inst is not None and not getattr(inst, "_shut_down", False):
+                inst._ref_count += 1
+                if getattr(inst, "_logger", None) is None and logger is not None:
+                    inst._logger = logger
+                return inst
+            # 新建（或替换已被关闭的僵尸实例）
+            inst = cls(conf=conf, logger=logger)
+            inst._shared_key = key
+            cls._registry[key] = inst
+            return inst
+
+    def release(self):
+        """归还对共享实例的持有；引用计数归零时才真正释放底层 API。"""
+        shut = False
+        with MdQuoteProvider._registry_lock:
+            self._ref_count = max(0, getattr(self, "_ref_count", 1) - 1)
+            if self._ref_count == 0:
+                if self._shared_key is not None and MdQuoteProvider._registry.get(self._shared_key) is self:
+                    MdQuoteProvider._registry.pop(self._shared_key, None)
+                shut = True
+        if shut:
             self.shutdown()
 
     def print(self, *args, **kwargs):
@@ -109,6 +172,21 @@ class MdQuoteProvider(CMdSpiBase):
             except Exception:
                 pass
 
+    # ------------------------------------------------------------------
+    # 登录 / 重试
+    # ------------------------------------------------------------------
+    def _build_flat_path(self):
+        """构造带进程 ID 的唯一流文件目录路径，并清理旧目录。"""
+        pid = os.getpid()
+        flat_dir = f"{self._user_id}_md_{pid}"
+        if os.path.exists(flat_dir):
+            try:
+                shutil.rmtree(flat_dir)
+            except Exception as e:
+                self.print(f"[MdQuoteProvider] 清理旧流目录失败: {e}")
+        os.makedirs(flat_dir, exist_ok=True)
+        return flat_dir, os.path.join(flat_dir, f"{self._user_id}_{pid}")
+
     def wait_login(self, timeout: int = 15):
         """覆盖父类的阻塞式 wait_login，增加超时保护"""
         for _ in range(timeout):
@@ -117,6 +195,80 @@ class MdQuoteProvider(CMdSpiBase):
             time.sleep(1)
         self._login_error = f"行情登录超时（{timeout}秒）"
         self.print(f"[MdQuoteProvider] {self._login_error}")
+
+    def _ensure_login_retry(self):
+        """确保后台登录重试线程在运行（幂等）。"""
+        if self._shut_down or not getattr(self, "_front", None):
+            return
+        with self._retry_lock:
+            t = self._retry_thread
+            if t is not None and t.is_alive():
+                return
+            self._retry_stop_event.clear()
+            self._retry_thread = threading.Thread(
+                target=self._login_retry_loop, daemon=True,
+                name="MdLoginRetry",
+            )
+            self._retry_thread.start()
+            self.print("[MdQuoteProvider] 已启动行情登录自动重试线程")
+
+    def _login_retry_loop(self):
+        """后台重试：周期性重建行情 API，直到登录成功或实例关闭。"""
+        attempt = 0
+        while not self._retry_stop_event.is_set():
+            if self._is_login or self._shut_down:
+                return
+            # 退避等待：首次给 CTP 自身重连留机会，后续逐步拉长间隔（上限 30s）降低 churn
+            delay = min(self._retry_interval + attempt * 5, 30)
+            if self._retry_stop_event.wait(delay):
+                return
+            if self._is_login or self._shut_down:
+                return
+            attempt += 1
+            self.print(f"[MdQuoteProvider] 行情登录重试第 {attempt} 次...")
+            try:
+                self._reinit_api()
+                self.wait_login(timeout=self._retry_wait)
+            except Exception as e:
+                self._login_error = f"重试异常: {e}"
+                self.print(f"[MdQuoteProvider] 行情登录重试异常: {e}")
+            if self._is_login:
+                self.print("[MdQuoteProvider] 行情登录重试成功")
+                self._resubscribe_all()
+                return
+        self.print(f"[MdQuoteProvider] 行情登录仍未成功（{self._login_error}），后台重试已停止")
+
+    def _reinit_api(self):
+        """释放并重建行情 API（供登录重试使用）。"""
+        with self._api_lock:
+            old = getattr(self, "_api", None)
+            if old is not None:
+                try:
+                    old.Release()
+                except Exception:
+                    pass
+                self._api = None
+            self._is_login = False
+            self._login_event.clear()
+            # 重新创建前清理旧流文件目录，避免文件锁冲突
+            self._flat_dir, self._flat_path = self._build_flat_path()
+            self._api = mdapi.CThostFtdcMdApi.CreateFtdcMdApi(self._flat_path)
+            self._api.RegisterFront(self._front)
+            self._api.RegisterSpi(self)
+            self._api.Init()
+
+    def _resubscribe_all(self):
+        """登录恢复后重新订阅此前订阅过的合约（重建 API 会丢失订阅）。"""
+        with self._quotes_lock:
+            subs = list(self._subscribed)
+            self._subscribed.clear()
+        if not subs:
+            return
+        try:
+            self.subscribe_many(subs)
+            self.print(f"[MdQuoteProvider] 登录恢复后重新订阅 {len(subs)} 个合约")
+        except Exception as e:
+            self.print(f"[MdQuoteProvider] 登录恢复后重新订阅异常: {e}")
 
     def OnFrontConnected(self):
         """行情前置连接成功：发送登录请求"""
@@ -142,6 +294,14 @@ class MdQuoteProvider(CMdSpiBase):
         }
         reason_text = reason_map.get(nReason, f"未知原因({nReason})")
         self.print(f"行情前置连接断开: nReason={nReason} {reason_text}")
+        # 标记离线并确保后台重试线程在运行：CTP 自身也会尝试重连，
+        # 若其自行恢复登录，重试线程检测到 _is_login 即退出。
+        self._is_login = False
+        self._login_event.clear()
+        try:
+            self._ensure_login_retry()
+        except Exception:
+            pass
 
     def OnRspUserLogin(self, pRspUserLogin, pRspInfo, nRequestID, bIsLast):
         ok = self._check_rsp(pRspInfo, pRspUserLogin, is_last=bIsLast)
@@ -265,9 +425,14 @@ class MdQuoteProvider(CMdSpiBase):
             self.print(f"[MdQuoteProvider] 行情未登录，本次跳过订阅 {exact_id}（下轮重试）")
             return
 
+        api = getattr(self, "_api", None)
+        if api is None:
+            self.print(f"[MdQuoteProvider] 行情 API 未就绪，本次跳过订阅 {exact_id}（下轮重试）")
+            return
+
         try:
             encoded = [exact_id.encode("utf-8")]
-            ret = self._api.SubscribeMarketData(encoded, 1)
+            ret = api.SubscribeMarketData(encoded, 1)
             if ret == 0:
                 with self._quotes_lock:
                     self._subscribed.add(key)
@@ -302,9 +467,14 @@ class MdQuoteProvider(CMdSpiBase):
             self.print(f"[MdQuoteProvider] 行情未登录，本次跳过批量订阅 {to_subscribe}（下轮重试）")
             return
 
+        api = getattr(self, "_api", None)
+        if api is None:
+            self.print("[MdQuoteProvider] 行情 API 未就绪，本次跳过批量订阅（下轮重试）")
+            return
+
         try:
             encoded = [i.encode("utf-8") for i in to_subscribe]
-            ret = self._api.SubscribeMarketData(encoded, len(encoded))
+            ret = api.SubscribeMarketData(encoded, len(encoded))
             if ret == 0:
                 with self._quotes_lock:
                     for exact_id in to_subscribe:
@@ -361,10 +531,17 @@ class MdQuoteProvider(CMdSpiBase):
         return None
 
     def shutdown(self):
-        """释放行情 API"""
+        """释放行情 API（幂等），并停止后台登录重试线程"""
+        self._shut_down = True
         try:
-            if hasattr(self, "_api") and self._api:
-                self._api.Release()
+            self._retry_stop_event.set()
+        except Exception:
+            pass
+        with self._api_lock:
+            try:
+                if getattr(self, "_api", None):
+                    self._api.Release()
+            except Exception as e:
+                self.print(f"[MdQuoteProvider] shutdown 异常: {e}")
+            finally:
                 self._api = None
-        except Exception as e:
-            self.print(f"[MdQuoteProvider] shutdown 异常: {e}")
