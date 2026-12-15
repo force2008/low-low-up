@@ -239,6 +239,48 @@ if not logger.handlers:
 
 for h in logger.handlers:
     h.flush()
+
+
+class _CtpNoiseFilter(logging.Filter):
+    """CTP 刷屏日志过滤器。
+
+    CTP 交易/行情 API 的握手与请求/响应回调会输出大量成功路径噪音
+    （发送请求 / 响应内容 / 响应成功 / 连接成功 / 客户端认证请求 / 用户登录请求），
+    单条链路每次登录就会刷几十行。这里只滤掉这些「成功路径」噪音：
+    - 命中「失败/错误/异常/超时/拒绝」等关键字的一律保留；
+    - 连接断开仅保留异常断开（nReason != 0），正常断开(0)按噪音过滤；
+    - 其余正常日志一律放行（只做黑名单，不误伤新日志）。
+
+    需要排查时设置环境变量 CTP_LOG_VERBOSE=1 关闭本过滤器，恢复全量日志。
+    """
+
+    # 这些前缀开头的成功日志视为噪音
+    _NOISE_PREFIXES = (
+        "发送请求:", "响应内容:", "响应成功:",
+        "客户端认证请求", "用户登录请求",
+        "交易前置连接成功", "行情前置连接成功",
+    )
+    # 命中任一关键字的一律保留（与错误/异常相关）
+    # 注意：不能用裸 "Error"，否则 "响应成功: ErrorID=0, ErrorMsg=" 也会被误判保留
+    _KEEP_KEYWORDS = ("失败", "错误", "异常", "超时", "拒绝", "Traceback")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage().lstrip()
+        except Exception:
+            return True
+        if any(k in msg for k in self._KEEP_KEYWORDS):
+            return True
+        # 连接断开：仅保留异常断开，nReason=0 属正常/心跳断开噪音
+        if "连接断开" in msg:
+            return msg.split("nReason=")[-1].strip() not in ("0", "")
+        return not msg.startswith(self._NOISE_PREFIXES)
+
+
+if os.getenv("CTP_LOG_VERBOSE", "").strip().lower() not in ("1", "true", "yes", "on"):
+    for _h in logger.handlers:
+        if not any(isinstance(f, _CtpNoiseFilter) for f in _h.filters):
+            _h.addFilter(_CtpNoiseFilter())
 # =================================================
 
 # ==================== 会话保活：把 RDP 会话切回控制台 ====================
