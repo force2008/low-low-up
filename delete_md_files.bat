@@ -31,6 +31,7 @@ for %%p in (
     wangxy0617
     wangk0402
     sxk0812
+    sxk1228
     yq02
     WQ1017
     17156
