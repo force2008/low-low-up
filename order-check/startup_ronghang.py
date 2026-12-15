@@ -58,7 +58,7 @@ pyautogui.PAUSE = 0.05       # 每个 pyautogui 动作之间的默认等待
 # ============================================================
 # 配置区域（坐标直接填 record_coordinates.py 录出来的值即可，云主机无需 DPI 换算）
 # ============================================================
-PROGRAM_EXE_PATH = r"D:\Program Files\融航资管交易平台风控端\RohonServerRiskControl.exe"
+PROGRAM_EXE_PATH = r"C:\Program Files\融航资管交易平台风控端\RohonServerRiskControl.exe"
 
 # 登录窗口标题关键字（pygetwindow 会用 contains 匹配）
 LOGIN_WINDOW_TITLE_KEYWORD = "风控"          # 例：综合交易平台风控终端 / 融航资管...
