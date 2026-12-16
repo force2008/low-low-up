@@ -22,6 +22,7 @@
     <h2 class="sec">结构层 · 板块敞口</h2>
     <p class="note">
       点击板块行可展开该板块的操作账户及其持仓结构（同账户跨合约合并手数，按合约去重）。
+      左右两个饼图分别为板块敞口占比与板块盈利占比，可对照看出「仓位大」与「盈利多」是否一致。
     </p>
     <section class="charts">
       <div class="chart-card">
@@ -29,6 +30,15 @@
         <div class="chart-flex">
           <div class="donut" id="shareDonut"></div>
           <ul class="legend" id="shareLegend"></ul>
+        </div>
+      </div>
+      <div class="chart-card">
+        <div class="chart-head">板块盈利占比（浮盈）
+          <span class="chart-hint">颜色同左侧敞口 · 金额红=盈利 绿=亏损 · 扇区大小为浮盈绝对值</span>
+        </div>
+        <div class="chart-flex">
+          <div class="donut" id="pnlDonut"></div>
+          <ul class="legend" id="pnlLegend"></ul>
         </div>
       </div>
       <div class="chart-card">

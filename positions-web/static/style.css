@@ -244,6 +244,9 @@ a.acc:hover { text-decoration: underline; }
 .donut-svg { width: 190px; height: 190px; flex: 0 0 auto; }
 .donut-center-label { font-size: 11px; fill: var(--muted); }
 .donut-center-value { font-size: 15px; font-weight: 600; fill: var(--text); }
+/* 甜甜圈中心数值按盈亏着色（SVG 里要用 fill，color 不生效） */
+.donut-center-value.up { fill: var(--up); }
+.donut-center-value.down { fill: var(--down); }
 
 .legend {
   list-style: none;

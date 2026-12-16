@@ -296,6 +296,8 @@ var PF = (function () {
     if (!donutEl) return;
     var legendEl = document.getElementById('shareLegend');
     var miniEl = document.getElementById('sectorMini');
+    var pnlEl = document.getElementById('pnlDonut');
+    var pnlLegendEl = document.getElementById('pnlLegend');
 
     var items = (list || []).map(function (item, index) {
       return {
@@ -311,6 +313,8 @@ var PF = (function () {
       donutEl.innerHTML = '<div class="empty">暂无数据</div>';
       legendEl.innerHTML = '';
       miniEl.innerHTML = '<div class="empty">暂无数据</div>';
+      if (pnlEl) pnlEl.innerHTML = '<div class="empty">暂无数据</div>';
+      if (pnlLegendEl) pnlLegendEl.innerHTML = '';
       return;
     }
 
@@ -334,7 +338,48 @@ var PF = (function () {
         '</li>';
     }).join('');
 
-    /* 图二：每个板块一张小甜甜圈，直观显示多空结构 */
+    /* 图二：板块盈利占比（与敞口占比并排对照；亏损板块也占扇区，取浮盈绝对值）。
+       颜色按板块在列表中的位置取，与左侧敞口饼图保持同一板块同一颜色，方便对照。 */
+    if (pnlEl && pnlLegendEl) {
+      var pnlItems = (list || []).map(function (item, index) {
+        var pnl = Number(item.pnl) || 0;
+        return {
+          label: item.key,
+          value: Math.abs(pnl),
+          pnl: item.pnl,
+          color: CHART_COLORS[index % CHART_COLORS.length]
+        };
+      }).filter(function (item) {
+        return item.pnl !== null && item.pnl !== undefined && item.value > 0;
+      });
+
+      if (!pnlItems.length) {
+        pnlEl.innerHTML = '<div class="empty">暂无浮盈数据</div>';
+        pnlLegendEl.innerHTML = '';
+      } else {
+        var pnlSize = 220;
+        var pnlAbsTotal = pnlItems.reduce(function (sum, item) { return sum + item.value; }, 0);
+        var pnlSignedTotal = pnlItems.reduce(function (sum, item) { return sum + item.pnl; }, 0);
+        pnlEl.innerHTML =
+          '<svg viewBox="0 0 ' + pnlSize + ' ' + pnlSize + '" class="donut-svg" role="img">' +
+          donutSlices(pnlItems, pnlSize / 2, pnlSize / 2, pnlSize / 2 - 2, (pnlSize / 2 - 2) * 0.6) +
+          '<text x="' + (pnlSize / 2) + '" y="' + (pnlSize / 2 - 6) + '" text-anchor="middle" class="donut-center-label">总浮盈</text>' +
+          '<text x="' + (pnlSize / 2) + '" y="' + (pnlSize / 2 + 14) + '" text-anchor="middle" class="donut-center-value ' +
+          numClass(pnlSignedTotal) + '">' + fmtCompact(pnlSignedTotal) + '</text>' +
+          '</svg>';
+
+        pnlLegendEl.innerHTML = pnlItems.map(function (item) {
+          return '<li class="legend-item">' +
+            '<span class="swatch" style="background:' + item.color + '"></span>' +
+            '<span class="legend-name">' + esc(item.label) + '</span>' +
+            '<span class="legend-share">' + fmtPct(pnlAbsTotal ? item.value / pnlAbsTotal : 0) + '</span>' +
+            '<span class="legend-value ' + numClass(item.pnl) + '">' + fmt(item.pnl) + '</span>' +
+            '</li>';
+        }).join('');
+      }
+    }
+
+    /* 图三：每个板块一张小甜甜圈，直观显示多空结构 */
     var miniSize = 84;
     miniEl.innerHTML = (list || []).map(function (item) {
       var longs = Number(item.long_lots) || 0;
