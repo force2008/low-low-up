@@ -6,7 +6,7 @@
 
     操作账户 YYYY-MM-DD HH-MM-SS.csv        —— 全部账号的权益汇总
    操作账户总持仓合约 *.csv                 —— 各账号的持仓保证金（账号级子行）
-   {账号}当前持仓 YYYY-MM-DD HH-MM-SS.csv  —— 单个账号的持仓明细
+   {账号}当前持仓 YYYY-MM-DD HH-MM-SS.csv  —— 单个账号的持仓明细（含逐笔浮盈）
    {账号} 成交明细 YYYY-MM-DD HH-MM-SS.csv  —— 单个账号的成交明细
    资金账户总持仓品种 *.csv                  —— 资金账户持仓分析（品种 / 合约两级）
 
@@ -144,6 +144,10 @@ def _to_number(value):
         return None
 
 
+def _round2(value):
+    return None if value is None else round(value, 2)
+
+
 def _is_total_account(account):
     """识别 CSV 末尾自带的那行『合 计』（兼容半角/全角空格与尾部冒号）"""
     if not account:
@@ -278,6 +282,80 @@ def _attach_accounts(details, account_map):
         info["buy"].sort(key=lambda entry: entry["lots"], reverse=True)
         info["sell"].sort(key=lambda entry: entry["lots"], reverse=True)
         item["accounts"] = info
+
+
+def _operation_accounts():
+    """从『操作账户』汇总文件里取全部操作账户账号（排除末尾『合 计』行）"""
+    path = _pick_latest(glob.glob(os.path.join(DATA_DIR, ACCOUNT_FILE_GLOB)))
+    if not path:
+        return []
+    rows, _ = _read_csv_rows(path)
+    accounts = []
+    for row in rows:
+        normalized = {(key or "").strip(): (value or "").strip() for key, value in row.items()}
+        account = normalized.get("账号") or normalized.get("帐号") or ""
+        if account and not _is_total_account(account):
+            accounts.append(account)
+    return accounts
+
+
+def _read_position_pnl(accounts, mapping):
+    """读取各操作账户的『当前持仓』，汇总每笔持仓的浮盈（逐笔浮盈）。
+
+    资金账户的『总持仓』文件不带盈亏，真实盈亏只在账号级的『当前持仓』里，
+    所以按操作账户逐个读取并合并：{账号(小写): {(合约代码大写, 买/卖): 浮盈}}。
+
+    只统计『操作账户』文件里列出的账号 —— 资金账户（如 5002005）本身就是这些
+    操作账户的合计，一并统计会重复计算。
+    """
+    result = {}
+    for account in accounts:
+        path = _find_position_file(account, mapping)
+        if not path:
+            continue
+        rows, _ = _read_csv_rows(path)
+        table = result.setdefault(account.lower(), {})
+        for row in rows:
+            normalized = {(key or "").strip(): (value or "").strip() for key, value in row.items()}
+            contract = (normalized.get("合约ID") or normalized.get("合约") or "").upper()
+            side = normalized.get("买卖") or normalized.get("方向") or ""
+            value = _to_number(normalized.get("逐笔浮盈"))
+            if not contract or side not in ("买", "卖") or value is None:
+                continue
+            key = (contract, side)
+            table[key] = table.get(key, 0.0) + value
+    return result
+
+
+def _attach_pnl(payload, account_pnl):
+    """把持仓浮盈挂到明细行与各账户明细上，并汇总到品种 / 板块 / 总计"""
+    contract_totals = {}
+    for table in account_pnl.values():
+        for key, value in table.items():
+            contract_totals[key] = contract_totals.get(key, 0.0) + value
+
+    product_pnl = {}
+    sector_pnl = {}
+    for item in payload["details"]:
+        key = (str(item.get("contract", "")).upper(), item.get("side", ""))
+        item["pnl"] = _round2(contract_totals.get(key))
+        for entry in (item.get("accounts") or {}).get("buy", []):
+            table = account_pnl.get(str(entry.get("account", "")).lower())
+            entry["pnl"] = _round2(table.get((key[0], "买"))) if table else None
+        for entry in (item.get("accounts") or {}).get("sell", []):
+            table = account_pnl.get(str(entry.get("account", "")).lower())
+            entry["pnl"] = _round2(table.get((key[0], "卖"))) if table else None
+        if item["pnl"] is None:
+            continue
+        product_pnl[item["product"]] = product_pnl.get(item["product"], 0.0) + item["pnl"]
+        sector_pnl[item["sector"]] = sector_pnl.get(item["sector"], 0.0) + item["pnl"]
+
+    for item in payload["products"]:
+        item["pnl"] = _round2(product_pnl[item["key"]]) if item["key"] in product_pnl else None
+    for item in payload["sectors"]:
+        item["pnl"] = _round2(sector_pnl[item["key"]]) if item["key"] in sector_pnl else None
+    payload["summary"]["pnl"] = _round2(sum(sector_pnl.values())) if sector_pnl else None
+
 
 
 def _parse_accounts(csv_path, source_name):
@@ -566,20 +644,27 @@ def get_trades(account):
 def get_position_analysis():
     """资金账户持仓分析：有新的『资金账户总持仓品种』文件就重建缓存，否则直接返回缓存。
 
-    每个合约附带持有它的操作账户明细（来自『操作账户总持仓合约』），
-    因此该文件换新时也要重建缓存。
+    每个合约附带持有它的操作账户明细（来自『操作账户总持仓合约』）与持仓浮盈
+    （来自各账号的『当前持仓』），因此这两类文件换新时也要重建缓存。
     """
     source_path = _pick_latest(glob.glob(os.path.join(DATA_DIR, FUND_POSITION_FILE_GLOB)))
     source_name = os.path.basename(source_path) if source_path else None
     account_path = _pick_latest(glob.glob(os.path.join(DATA_DIR, ACCOUNT_POSITION_FILE_GLOB)))
     account_source = os.path.basename(account_path) if account_path else None
+
+    position_mapping = _list_position_files()
+    operation_accounts = _operation_accounts()
+    pnl_paths = [position_mapping[name] for name in operation_accounts if name in position_mapping]
+    pnl_path = _pick_latest(pnl_paths)
+    pnl_source = os.path.basename(pnl_path) if pnl_path else None
     cache_path = os.path.join(CACHE_DIR, "analysis.json")
 
     with _cache_lock:
         cached = _load_cache(cache_path)
 
         if (cached and cached.get("source") == source_name
-                and cached.get("account_source") == account_source):
+                and cached.get("account_source") == account_source
+                and cached.get("pnl_source") == pnl_source):
             cached["cached"] = True
             cached["has_source"] = True
             return cached
@@ -592,6 +677,7 @@ def get_position_analysis():
             return {
                 "source": None,
                 "account_source": account_source,
+                "pnl_source": pnl_source,
                 "generated_at": None,
                 "cached": False,
                 "has_source": False,
@@ -605,16 +691,18 @@ def get_position_analysis():
         rows, encoding = _read_csv_rows(source_path)
         payload = analyze(rows)
         _attach_accounts(payload["details"], _read_account_positions(account_path))
+        _attach_pnl(payload, _read_position_pnl(operation_accounts, position_mapping))
         payload.update({
             "source": source_name,
             "account_source": account_source,
+            "pnl_source": pnl_source,
             "encoding": encoding,
             "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })
         _save_cache(cache_path, _clean_for_cache(payload))
-        logger.info("[缓存] 持仓分析已重建：%s（%d 个品种 / %d 条合约，账户源 %s）",
+        logger.info("[缓存] 持仓分析已重建：%s（%d 个品种 / %d 条合约，账户源 %s，盈利源 %s，合计浮盈 %s）",
                     source_name, payload["summary"]["products"], len(payload["details"]),
-                    account_source)
+                    account_source, pnl_source, payload["summary"]["pnl"])
         payload["cached"] = False
         payload["has_source"] = True
         return payload

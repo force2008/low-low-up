@@ -372,7 +372,7 @@ var PF = (function () {
   function renderSectors(list, details) {
     var el = document.getElementById('sectorRows');
     if (!list.length) {
-      el.innerHTML = '<tr><td colspan="9" class="empty">暂无数据</td></tr>';
+      el.innerHTML = '<tr><td colspan="10" class="empty">暂无数据</td></tr>';
       return;
     }
     var parts = [];
@@ -392,10 +392,11 @@ var PF = (function () {
         '<td class="num">' + fmt(item.gross_notional) + '</td>' +
         '<td class="num">' + fmtPct(item.share) + '</td>' +
         '<td class="num">' + fmt(item.margin) + '</td>' +
+        '<td class="num ' + numClass(item.pnl) + '">' + fmt(item.pnl) + '</td>' +
         '</tr>');
       if (hasAcc) {
         parts.push('<tr class="acc-row" id="sec-' + index + '" hidden>' +
-          '<td colspan="9">' + sectorStructureHtml(struct) + '</td></tr>');
+          '<td colspan="10">' + sectorStructureHtml(struct) + '</td></tr>');
       }
     });
     el.innerHTML = parts.join('');
@@ -405,7 +406,7 @@ var PF = (function () {
   function renderProducts(list) {
     var el = document.getElementById('productRows');
     if (!list.length) {
-      el.innerHTML = '<tr><td colspan="8" class="empty">暂无数据</td></tr>';
+      el.innerHTML = '<tr><td colspan="9" class="empty">暂无数据</td></tr>';
       return;
     }
     el.innerHTML = list.map(function (item) {
@@ -418,6 +419,7 @@ var PF = (function () {
         '<td class="' + dirClass(item.direction) + '">' + esc(item.direction) + '</td>' +
         '<td class="num">' + fmt(item.gross_notional) + '</td>' +
         '<td class="num">' + fmt(item.margin) + '</td>' +
+        '<td class="num ' + numClass(item.pnl) + '">' + fmt(item.pnl) + '</td>' +
         '</tr>';
     }).join('');
   }
@@ -499,12 +501,14 @@ var PF = (function () {
       seen[d.contract] = true;
       var acc = d.accounts || {};
       (acc.buy || []).forEach(function (e) {
-        var t = buyMap[e.account] || (buyMap[e.account] = { account: e.account, name: e.name, lots: 0 });
+        var t = buyMap[e.account] || (buyMap[e.account] = { account: e.account, name: e.name, lots: 0, pnl: 0 });
         t.lots += Number(e.lots) || 0;
+        if (e.pnl !== null && e.pnl !== undefined) t.pnl += Number(e.pnl) || 0;
       });
       (acc.sell || []).forEach(function (e) {
-        var t = sellMap[e.account] || (sellMap[e.account] = { account: e.account, name: e.name, lots: 0 });
+        var t = sellMap[e.account] || (sellMap[e.account] = { account: e.account, name: e.name, lots: 0, pnl: 0 });
         t.lots += Number(e.lots) || 0;
+        if (e.pnl !== null && e.pnl !== undefined) t.pnl += Number(e.pnl) || 0;
       });
     });
     function toList(map) {
@@ -526,12 +530,14 @@ var PF = (function () {
       [["买", acc.buy], ["卖", acc.sell]].forEach(function (pair) {
         (pair[1] || []).forEach(function (e) {
           var lots = Number(e.lots) || 0;
+          var pnl = Number(e.pnl) || 0;
           var t = map[e.account];
           if (!t) {
-            t = map[e.account] = { account: e.account, name: e.name, buy: 0, sell: 0, holds: [] };
+            t = map[e.account] = { account: e.account, name: e.name, buy: 0, sell: 0, pnl: 0, holds: [] };
           }
           if (pair[0] === "买") t.buy += lots; else t.sell += lots;
-          t.holds.push({ contract: d.contract, name: d.product_name, side: pair[0], lots: lots });
+          t.pnl += pnl;
+          t.holds.push({ contract: d.contract, name: d.product_name, side: pair[0], lots: lots, pnl: pnl });
         });
       });
     });
@@ -555,18 +561,21 @@ var PF = (function () {
     }
     var buy = 0;
     var sell = 0;
-    list.forEach(function (t) { buy += t.buy; sell += t.sell; });
+    var pnl = 0;
+    list.forEach(function (t) { buy += t.buy; sell += t.sell; pnl += Number(t.pnl) || 0; });
     var head = '<div class="struct-sum">' +
       '<span>账户 ' + fmtInt(list.length) + ' 个</span>' +
       '<span class="up">多头 ' + fmtInt(buy) + ' 手</span>' +
       '<span class="down">空头 ' + fmtInt(sell) + ' 手</span>' +
       '<span>净 <b class="' + numClass(buy - sell) + '">' + fmtInt(buy - sell) + '</b> 手</span>' +
+      '<span>浮盈 <b class="' + numClass(pnl) + '">' + fmt(pnl) + '</b></span>' +
       '</div>';
     return head + list.map(function (t) {
       var holds = t.holds.map(function (h) {
         return '<span class="hold-chip">' + esc(h.contract) +
           ' <i class="dim">' + esc(h.name) + '</i>' +
-          ' <b class="' + sideClass(h.side) + '">' + esc(h.side) + ' ' + fmtInt(h.lots) + '</b></span>';
+          ' <b class="' + sideClass(h.side) + '">' + esc(h.side) + ' ' + fmtInt(h.lots) + '</b>' +
+          ' <b class="' + numClass(h.pnl) + '">' + fmt(h.pnl) + '</b></span>';
       }).join('');
       return '<div class="acc-struct">' +
         '<div class="acc-struct-head">' +
@@ -574,7 +583,8 @@ var PF = (function () {
             (t.name ? ' <i class="dim">' + esc(t.name) + '</i>' : '') + '</span>' +
           '<span class="acc-struct-num"><span class="up">多 ' + fmtInt(t.buy) + '</span>' +
             ' / <span class="down">空 ' + fmtInt(t.sell) + '</span>' +
-            ' · 净 <b class="' + numClass(t.net) + '">' + fmtInt(t.net) + '</b></span>' +
+            ' · 净 <b class="' + numClass(t.net) + '">' + fmtInt(t.net) + '</b>' +
+            ' · 浮盈 <b class="' + numClass(t.pnl) + '">' + fmt(t.pnl) + '</b></span>' +
         '</div>' +
         '<div class="hold-list">' + holds + '</div>' +
         '</div>';
@@ -607,9 +617,12 @@ var PF = (function () {
       return '<div class="acc-group">' +
         '<span class="acc-side ' + cls + '">' + label + '</span>' +
         arr.map(function (entry) {
+          var pnlHtml = (entry.pnl === null || entry.pnl === undefined)
+            ? ''
+            : ' <b class="' + numClass(entry.pnl) + '">' + fmt(entry.pnl) + '</b>';
           return '<span class="acc-chip">' + esc(entry.account) +
             (entry.name ? ' <i class="dim">' + esc(entry.name) + '</i>' : '') +
-            ' <b>' + fmtInt(entry.lots) + '手</b></span>';
+            ' <b>' + fmtInt(entry.lots) + '手</b>' + pnlHtml + '</span>';
         }).join('') +
         '</div>';
     }
@@ -623,7 +636,7 @@ var PF = (function () {
     var rowsEl = document.getElementById('detailRows');
     var footEl = document.getElementById('detailFoot');
     if (!list.length) {
-      rowsEl.innerHTML = '<tr><td colspan="8" class="empty">暂无数据</td></tr>';
+      rowsEl.innerHTML = '<tr><td colspan="9" class="empty">暂无数据</td></tr>';
       footEl.innerHTML = '';
       return;
     }
@@ -644,10 +657,11 @@ var PF = (function () {
         '<td class="num">' + fmtInt(item.lots) + '</td>' +
         '<td class="num">' + fmt(item.margin) + '</td>' +
         '<td class="num">' + fmt(item.notional) + '</td>' +
+        '<td class="num ' + numClass(item.pnl) + '">' + fmt(item.pnl) + '</td>' +
         '</tr>');
       if (accCount) {
         parts.push('<tr class="acc-row" id="acc-' + index + '" hidden>' +
-          '<td colspan="8">' + renderAccList(accounts) + '</td></tr>');
+          '<td colspan="9">' + renderAccList(accounts) + '</td></tr>');
       }
     });
     rowsEl.innerHTML = parts.join('');
@@ -658,16 +672,23 @@ var PF = (function () {
     var lots = 0;
     var margin = 0;
     var notional = 0;
+    var pnl = 0;
+    var hasPnl = false;
     list.forEach(function (item) {
       lots += Number(item.lots) || 0;
       margin += Number(item.margin) || 0;
       notional += Number(item.notional) || 0;
+      if (item.pnl !== null && item.pnl !== undefined) {
+        pnl += Number(item.pnl) || 0;
+        hasPnl = true;
+      }
     });
     footEl.innerHTML = '<tr>' +
       '<td colspan="5">合 计</td>' +
       '<td class="num">' + fmtInt(lots) + '</td>' +
       '<td class="num">' + fmt(margin) + '</td>' +
       '<td class="num">' + fmt(notional) + '</td>' +
+      '<td class="num ' + numClass(hasPnl ? pnl : null) + '">' + fmt(hasPnl ? pnl : null) + '</td>' +
       '</tr>';
   }
 
@@ -786,7 +807,8 @@ var PF = (function () {
         statCard('空头(手)', fmtInt(summary.short_lots)),
         statCard('净(手)', fmtInt(summary.net_lots), numClass(summary.net_lots)),
         statCard('名义敞口', fmt(summary.gross_notional)),
-        statCard('保证金', fmt(summary.margin))
+        statCard('保证金', fmt(summary.margin)),
+        statCard('持仓浮盈', fmt(summary.pnl), numClass(summary.pnl))
       ].join('');
 
       document.getElementById('riskStats').innerHTML = [

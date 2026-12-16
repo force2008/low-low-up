@@ -51,10 +51,11 @@
             <th class="num">名义敞口</th>
             <th class="num">占比</th>
             <th class="num">保证金</th>
+            <th class="num">浮盈</th>
           </tr>
         </thead>
         <tbody id="sectorRows">
-          <tr><td colspan="9" class="empty">正在加载…</td></tr>
+          <tr><td colspan="10" class="empty">正在加载…</td></tr>
         </tbody>
       </table>
     </div>
@@ -72,10 +73,11 @@
             <th class="dir">方向</th>
             <th class="num">名义敞口</th>
             <th class="num">保证金</th>
+            <th class="num">浮盈</th>
           </tr>
         </thead>
         <tbody id="productRows">
-          <tr><td colspan="8" class="empty">正在加载…</td></tr>
+          <tr><td colspan="9" class="empty">正在加载…</td></tr>
         </tbody>
       </table>
     </div>
@@ -149,10 +151,11 @@
             <th class="num">手数</th>
             <th class="num">持仓保证金</th>
             <th class="num">持仓市值</th>
+            <th class="num">浮盈</th>
           </tr>
         </thead>
         <tbody id="detailRows">
-          <tr><td colspan="8" class="empty">正在加载…</td></tr>
+          <tr><td colspan="9" class="empty">正在加载…</td></tr>
         </tbody>
         <tfoot id="detailFoot"></tfoot>
       </table>
@@ -162,7 +165,9 @@
       口径说明：数据源为融航『资金账户总持仓品种』导出。该文件为两级结构——『展开』为「+」的是品种汇总行，
       其余为合约级子行。方向按『买卖』区分：买=多头、卖=空头；名义敞口取『持仓市值』；保证金取『持仓保证金』。
       合约明细里展开的操作账户来自『操作账户总持仓合约』，按合约代码对齐；显示「-」表示该合约当前没有
-      操作账户持有（多为自有资金账户的持仓）。本页不含盈亏数据，盈亏请见『操作账户』页面。
+      操作账户持有（多为自有资金账户的持仓）。『浮盈』来自各操作账户的『当前持仓』文件，口径为逐笔浮盈，
+      按（合约, 买/卖）汇总后挂到板块 / 品种 / 明细三级；资金账户（如 5002005）是各操作账户的合计，
+      不计入以免重复。
     </p>
   </main>
 
