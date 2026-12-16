@@ -12,21 +12,21 @@ ACCOUNT = "wangk0402"
 APP_TITLE = "用户: yqj1021"
 
 # 菜单坐标
-MENU_POSITION = (22, 36)  # 主菜单按钮
-EXPORT_MENU_POSITION = (64, 60) # "导出全部数据"菜单项
+MENU_POSITION = (35, 38)  # 主菜单按钮
+EXPORT_MENU_POSITION = (53, 64) # "导出全部数据"菜单项
 
 # 浏览文件夹对话框中的文件夹点击序列
 # 按顺序依次点击，换电脑时修改这里即可
 FOLDER_CLICK_SEQUENCE = [
-    ("我的电脑", (463, 432)),
-    ("C盘", (484, 595)),
-    ("ronghang",(555, 609)),
-    ("data",  (571, 629)),
+    ("我的电脑", (517, 435)),
+    ("C盘", (560, 589)),
+    ("ronghang",(560, 611)),
+    ("data",  (563, 628)),
 ]
 
 # 按钮坐标
-SAVE_BUTTON_POSITION = (675, 668) # 保存对话框"确定"
-OK_BUTTON_POSITION =(636, 555)   # 导出完成确认弹框"确定"
+SAVE_BUTTON_POSITION = (678, 673) # 保存对话框"确定"
+OK_BUTTON_POSITION =(656, 543)   # 导出完成确认弹框"确定"
 
 # 其他常量
 EXPORT_DIALOG_TITLE = "导出数据"
