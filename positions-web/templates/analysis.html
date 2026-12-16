@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>持仓分析</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">融航持仓</a>
+    <nav class="tabs">
+      <a class="tab" href="/">账户权益总览</a>
+      <a class="tab active" href="/analysis">持仓分析</a>
+    </nav>
+    <div class="meta" id="meta">加载中…</div>
+  </header>
+
+  <main>
+    <section class="stats" id="stats"></section>
+
+    <h2 class="sec">结构层 · 板块敞口</h2>
+    <p class="note">
+      点击板块行可展开该板块的操作账户及其持仓结构（同账户跨合约合并手数，按合约去重）。
+    </p>
+    <section class="charts">
+      <div class="chart-card">
+        <div class="chart-head">板块敞口占比</div>
+        <div class="chart-flex">
+          <div class="donut" id="shareDonut"></div>
+          <ul class="legend" id="shareLegend"></ul>
+        </div>
+      </div>
+      <div class="chart-card">
+        <div class="chart-head">各板块多空结构
+          <span class="chart-hint">红=多头 · 绿=空头 · 点击展开操作账户</span>
+        </div>
+        <div class="mini-grid" id="sectorMini"></div>
+      </div>
+    </section>
+    <div class="card">
+      <table class="grid grid-analysis">
+        <thead>
+          <tr>
+            <th class="exp"></th>
+            <th class="sector">板块</th>
+            <th class="num">多头(手)</th>
+            <th class="num">空头(手)</th>
+            <th class="num">净(手)</th>
+            <th class="dir">方向</th>
+            <th class="num">名义敞口</th>
+            <th class="num">占比</th>
+            <th class="num">保证金</th>
+          </tr>
+        </thead>
+        <tbody id="sectorRows">
+          <tr><td colspan="9" class="empty">正在加载…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 class="sec">结构层 · 品种敞口</h2>
+    <div class="card">
+      <table class="grid grid-analysis">
+        <thead>
+          <tr>
+            <th class="code">品种</th>
+            <th class="sector">板块</th>
+            <th class="num">多头(手)</th>
+            <th class="num">空头(手)</th>
+            <th class="num">净(手)</th>
+            <th class="dir">方向</th>
+            <th class="num">名义敞口</th>
+            <th class="num">保证金</th>
+          </tr>
+        </thead>
+        <tbody id="productRows">
+          <tr><td colspan="8" class="empty">正在加载…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 class="sec">风险层 · 集中度与多空内耗</h2>
+    <section class="stats" id="riskStats"></section>
+    <p class="note">
+      下表为同一品种跨账户多空并存的内耗头寸：抵消部分不承担净方向敞口，却照样占用保证金、产生手续费。
+      点击品种行可展开该品种涉及的各个操作账户（同账户跨月合约合并手数）。
+    </p>
+    <div class="card">
+      <table class="grid grid-analysis">
+        <thead>
+          <tr>
+            <th class="exp"></th>
+            <th class="code">品种</th>
+            <th class="sector">板块</th>
+            <th class="num">多头(手)</th>
+            <th class="num">空头(手)</th>
+            <th class="num">抵消手数</th>
+            <th class="num">名义敞口</th>
+          </tr>
+        </thead>
+        <tbody id="hedgeRows">
+          <tr><td colspan="7" class="empty">正在加载…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 class="sec">风险层 · 异样持仓（少数方向关注）</h2>
+    <p class="note">
+      下表为同一合约里多空悬殊的头寸：一侧占绝大多数、另一侧只有很少几手。点击合约行可展开少数方向的
+      操作账户，多数方的方向通常代表该合约的主导持仓，据此判断少数方是否在逆势。
+    </p>
+    <div class="card">
+      <table class="grid grid-analysis">
+        <thead>
+          <tr>
+            <th class="exp"></th>
+            <th class="code">合约</th>
+            <th class="sector">板块</th>
+            <th class="num">多头(手)</th>
+            <th class="num">空头(手)</th>
+            <th class="dir">少数方向</th>
+            <th class="num">少数占比</th>
+            <th class="num">名义敞口</th>
+          </tr>
+        </thead>
+        <tbody id="anomalyRows">
+          <tr><td colspan="8" class="empty">正在加载…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 class="sec">决策层 · 建议</h2>
+    <section class="advice" id="advice"></section>
+
+    <h2 class="sec">持仓明细（合约级）</h2>
+    <p class="note">
+      默认收起，点击合约行可展开持有它的操作账户（买 / 卖）及各自持仓量。
+    </p>
+    <div class="card">
+      <table class="grid grid-analysis">
+        <thead>
+          <tr>
+            <th class="exp"></th>
+            <th class="code">品种</th>
+            <th class="code">合约</th>
+            <th class="direction">买卖</th>
+            <th class="sector">板块</th>
+            <th class="num">手数</th>
+            <th class="num">持仓保证金</th>
+            <th class="num">持仓市值</th>
+          </tr>
+        </thead>
+        <tbody id="detailRows">
+          <tr><td colspan="8" class="empty">正在加载…</td></tr>
+        </tbody>
+        <tfoot id="detailFoot"></tfoot>
+      </table>
+    </div>
+
+    <p class="note">
+      口径说明：数据源为融航『资金账户总持仓品种』导出。该文件为两级结构——『展开』为「+」的是品种汇总行，
+      其余为合约级子行。方向按『买卖』区分：买=多头、卖=空头；名义敞口取『持仓市值』；保证金取『持仓保证金』。
+      合约明细里展开的操作账户来自『操作账户总持仓合约』，按合约代码对齐；显示「-」表示该合约当前没有
+      操作账户持有（多为自有资金账户的持仓）。本页不含盈亏数据，盈亏请见『操作账户』页面。
+    </p>
+  </main>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+  <script>PF.loadAnalysis();</script>
+</body>
+</html>

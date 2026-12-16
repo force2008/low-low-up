@@ -175,3 +175,213 @@ a.acc:hover { text-decoration: underline; }
   .meta { font-size: 11px; width: 100%; margin-left: 0; }
   main { padding: 8px; }
 }
+
+/* ---------- 持仓分析页 ---------- */
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stat {
+  flex: 1 1 110px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.stat-label { font-size: 12px; color: var(--muted); }
+
+.stat-value {
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.sec {
+  font-size: 14px;
+  font-weight: 600;
+  color: #4a5568;
+  margin: 16px 2px 8px;
+}
+
+.stats + .sec { margin-top: 16px; }
+
+/* ---------- 持仓分析页：饼图 ---------- */
+.charts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.chart-card {
+  flex: 1 1 320px;
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+}
+
+.chart-head {
+  font-size: 13px;
+  font-weight: 600;
+  color: #4a5568;
+  margin-bottom: 10px;
+}
+
+.chart-hint { font-weight: 400; font-size: 11px; color: var(--muted); }
+
+.chart-flex {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.donut-svg { width: 190px; height: 190px; flex: 0 0 auto; }
+.donut-center-label { font-size: 11px; fill: var(--muted); }
+.donut-center-value { font-size: 15px; font-weight: 600; fill: var(--text); }
+
+.legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 160px;
+  min-width: 150px;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 13px;
+  border-bottom: 1px dashed #eef0f4;
+}
+
+.legend-item:last-child { border-bottom: none; }
+
+.swatch { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
+.legend-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend-share { color: var(--muted); font-variant-numeric: tabular-nums; }
+.legend-value { min-width: 62px; text-align: right; font-variant-numeric: tabular-nums; }
+
+.mini-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 10px 6px;
+}
+
+.mini-item { text-align: center; }
+.mini-svg { width: 84px; height: 84px; }
+.mini-center { font-size: 10px; fill: var(--muted); }
+.mini-name { font-size: 12px; font-weight: 600; margin-top: 2px; }
+.mini-hv { display: flex; justify-content: center; gap: 8px; font-size: 11px; }
+
+table.grid-analysis { min-width: 660px; }
+th.sector, td.sector { width: 84px }
+th.dir, td.dir       { width: 48px }
+
+/* ---------- 持仓明细：可展开查看操作账户 ---------- */
+th.exp, td.exp {
+  width: 40px;
+  text-align: center;
+  color: var(--muted);
+}
+tr.detail-main.has-acc { cursor: pointer; }
+tr.detail-main.has-acc:hover { background: #eef3fb; }
+.caret { display: inline-block; width: 10px; color: var(--accent); }
+
+tr.acc-row > td {
+  background: #fafbfc;
+  padding: 6px 10px;
+  white-space: normal;
+}
+tr.acc-row[hidden] { display: none; }
+
+.acc-list { display: flex; flex-direction: column; gap: 4px; }
+.acc-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.acc-side { flex: 0 0 16px; font-weight: 600; }
+.acc-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.acc-chip b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.acc-chip i { font-style: normal; font-size: 11px; }
+
+.acc-note { font-size: 12px; color: #4a5568; margin-bottom: 5px; }
+.acc-note b { font-weight: 600; }
+
+.advice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.advice-item {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--muted);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+.advice-item.warn { border-left-color: #d9a326; }
+.advice-item.good { border-left-color: var(--accent); }
+.advice-item.info { border-left-color: var(--muted); }
+
+.advice-title { font-weight: 600; margin-bottom: 2px; }
+.advice-text { font-size: 13px; color: #4a5568; }
+
+.note {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 12px 2px 4px;
+}
+
+/* ---------- 板块操作账户：列表内联展开 ---------- */
+.mini-item { border-radius: 6px; cursor: pointer; }
+.mini-item:hover, .mini-item:focus { background: #f0f4fa; outline: none; }
+
+.struct-sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px dashed var(--line);
+  font-size: 13px;
+}
+
+.acc-struct { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.acc-struct:last-child { border-bottom: none; }
+.acc-struct-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.acc-struct-id { font-weight: 600; }
+.acc-struct-id i { font-weight: 400; }
+.acc-struct-num { color: #4a5568; font-variant-numeric: tabular-nums; }
+.hold-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.hold-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fafbfc;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.hold-chip b { font-weight: 600; }
+.hold-chip i { font-style: normal; font-size: 11px; }

@@ -8,6 +8,7 @@
    操作账户总持仓合约 *.csv                 —— 各账号的持仓保证金（账号级子行）
    {账号}当前持仓 YYYY-MM-DD HH-MM-SS.csv  —— 单个账号的持仓明细
    {账号} 成交明细 YYYY-MM-DD HH-MM-SS.csv  —— 单个账号的成交明细
+   资金账户总持仓品种 *.csv                  —— 资金账户持仓分析（品种 / 合约两级）
 
 注意：融航导出的『当前持仓』里『占用保证金』列恒为 0，真实值只在
 『操作账户总持仓合约』的账号级子行里，所以持仓页按（账号, 合约, 方向）
@@ -38,6 +39,8 @@ import threading
 
 from flask import Flask, jsonify, render_template
 
+from analysis import analyze
+
 # ==================== 配置 ====================
 
 ACCOUNT_FILE_GLOB = "操作账户 *.csv"          # 账户汇总文件（注意「操作账户」后有空格，
@@ -45,6 +48,8 @@ ACCOUNT_FILE_GLOB = "操作账户 *.csv"          # 账户汇总文件（注意�
 POSITION_FILE_SUFFIX = "当前持仓"              # 持仓文件：{账号}当前持仓 YYYY-MM-DD HH-MM-SS.csv
 TRADE_FILE_SUFFIX = "成交明细"                # 成交文件：{账号} 成交明细 YYYY-MM-DD HH-MM-SS.csv
 TOTAL_POSITION_FILE_GLOB = "*操作账户总持仓合约*.csv"   # 账号级持仓保证金来源
+FUND_POSITION_FILE_GLOB = "*资金账户总持仓品种*.csv"     # 资金账户持仓分析来源（品种/合约两级）
+ACCOUNT_POSITION_FILE_GLOB = "*操作账户总持仓合约*.csv"  # 合约->操作账户持仓来源（账号级子行）
 
 # 详情页展示的持仓列：(CSV 列名, 是否按数值处理)
 POSITION_COLUMNS = (
@@ -225,6 +230,54 @@ def _lookup_margin(margin_lookup, account, row):
         if key and (key, direction) in table:
             return table[(key, direction)]
     return None
+
+
+def _read_account_positions(path):
+    """读取『操作账户总持仓合约』，返回 {合约代码: {"buy": [...], "sell": [...]}}
+
+    该文件是两级结构：『展开』为「+」的是合约分组行（『合约』列是英文合约
+    代码，如 a2701 / IC2612），其余是账号级子行（『合约』列是账号、『数量』
+    是该账户在该合约上的持仓手数）。子行本身不带合约代码，只有中文合约名
+    （如「豆一2701」），所以统一以分组行的『合约』作为归属键，才能与
+    『资金账户总持仓品种』里的合约代码对齐。
+    """
+    if not path:
+        return {}
+    rows, _ = _read_csv_rows(path)
+
+    result = {}
+    group_contract = ""
+    for row in rows:
+        normalized = {(key or "").strip(): (value or "").strip() for key, value in row.items()}
+        if normalized.get("展开", "").startswith("+"):
+            group_contract = normalized.get("合约", "")
+            continue
+        account = normalized.get("合约", "")
+        if not group_contract or not account:
+            continue
+        side = normalized.get("方向", "")
+        entry = {
+            "account": account,
+            "name": normalized.get("开户人姓名", ""),
+            "lots": _to_number(normalized.get("数量")) or 0.0,
+        }
+        bucket = result.setdefault(group_contract.upper(), {"buy": [], "sell": []})
+        if side == "买":
+            bucket["buy"].append(entry)
+        elif side == "卖":
+            bucket["sell"].append(entry)
+    return result
+
+
+def _attach_accounts(details, account_map):
+    """把每个合约的操作账户持仓（买/卖，按手数倒序）挂到合约明细上"""
+    for item in details:
+        info = account_map.get(str(item.get("contract", "")).upper())
+        if info is None:
+            info = {"buy": [], "sell": []}
+        info["buy"].sort(key=lambda entry: entry["lots"], reverse=True)
+        info["sell"].sort(key=lambda entry: entry["lots"], reverse=True)
+        item["accounts"] = info
 
 
 def _parse_accounts(csv_path, source_name):
@@ -510,6 +563,63 @@ def get_trades(account):
         return payload
 
 
+def get_position_analysis():
+    """资金账户持仓分析：有新的『资金账户总持仓品种』文件就重建缓存，否则直接返回缓存。
+
+    每个合约附带持有它的操作账户明细（来自『操作账户总持仓合约』），
+    因此该文件换新时也要重建缓存。
+    """
+    source_path = _pick_latest(glob.glob(os.path.join(DATA_DIR, FUND_POSITION_FILE_GLOB)))
+    source_name = os.path.basename(source_path) if source_path else None
+    account_path = _pick_latest(glob.glob(os.path.join(DATA_DIR, ACCOUNT_POSITION_FILE_GLOB)))
+    account_source = os.path.basename(account_path) if account_path else None
+    cache_path = os.path.join(CACHE_DIR, "analysis.json")
+
+    with _cache_lock:
+        cached = _load_cache(cache_path)
+
+        if (cached and cached.get("source") == source_name
+                and cached.get("account_source") == account_source):
+            cached["cached"] = True
+            cached["has_source"] = True
+            return cached
+
+        if source_path is None:
+            if cached:
+                cached["cached"] = True
+                cached["has_source"] = False
+                return cached
+            return {
+                "source": None,
+                "account_source": account_source,
+                "generated_at": None,
+                "cached": False,
+                "has_source": False,
+                "summary": None,
+                "sectors": [],
+                "products": [],
+                "advice": [],
+                "details": [],
+            }
+
+        rows, encoding = _read_csv_rows(source_path)
+        payload = analyze(rows)
+        _attach_accounts(payload["details"], _read_account_positions(account_path))
+        payload.update({
+            "source": source_name,
+            "account_source": account_source,
+            "encoding": encoding,
+            "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        })
+        _save_cache(cache_path, _clean_for_cache(payload))
+        logger.info("[缓存] 持仓分析已重建：%s（%d 个品种 / %d 条合约，账户源 %s）",
+                    source_name, payload["summary"]["products"], len(payload["details"]),
+                    account_source)
+        payload["cached"] = False
+        payload["has_source"] = True
+        return payload
+
+
 # ==================== 路由 ====================
 
 @app.route("/")
@@ -525,6 +635,11 @@ def position_page(account):
 @app.route("/trades/<path:account>")
 def trades_page(account):
     return render_template("trades.html", account=account)
+
+
+@app.route("/analysis")
+def analysis_page():
+    return render_template("analysis.html")
 
 
 @app.route("/api/accounts")
@@ -544,6 +659,11 @@ def api_positions(account):
 @app.route("/api/trades/<account>")
 def api_trades(account):
     return jsonify(get_trades(account))
+
+
+@app.route("/api/analysis")
+def api_analysis():
+    return jsonify(get_position_analysis())
 
 
 if __name__ == "__main__":
