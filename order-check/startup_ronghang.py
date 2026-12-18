@@ -7,11 +7,14 @@
   2. 按标题关键字把登录窗口拉到前台
   3. 点击密码输入框
   4. 输入密码 + 点击确定（或按 Enter）
+  5. 检测登录结果：失败则自动关闭登录窗口并发飞书告警；成功后发飞书消息提示客户端已启动
 """
 import os
 import sys
 import time
+import json
 import logging
+import urllib.request
 from logging.handlers import RotatingFileHandler
 
 # ============================================================
@@ -91,6 +94,34 @@ FORCE_KILL_ON_FAIL       = True     # 优雅关闭/坐标点击失败时，是�
 #   "clipboard"  ->  写入剪贴板后 Ctrl+V（密码含特殊字符时使用，若风控禁粘贴则不可用）
 #   "press_each" ->  pyautogui.press 逐个按键（与 typewrite 差异不大）
 PASSWORD_INPUT_METHOD = "typewrite"
+
+# ---------- 飞书通知（登录结果提示：成功=已启动，失败=需人工介入） ----------
+FEISHU_NOTIFY = True                # False=关掉启动/失败通知
+try:  # 复用 compare_orders.py 里的 webhook，保持全项目一致
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from compare_orders import FEISHU_WEBHOOK_URL
+except Exception:  # 兜底：同一个 webhook，避免 import 失败后静默不通知
+    FEISHU_WEBHOOK_URL = "https://open.feishu.cn/open-apis/bot/v2/hook/6afaaa96-9685-4de8-8136-4de3b7eb4b42"
+
+
+def _send_feishu_text(text):
+    """发送飞书文本通知；任何失败只记日志，绝不影响登录主流程"""
+    if not FEISHU_WEBHOOK_URL:
+        print("[飞书] 未配置 webhook，跳过通知")
+        return False
+    payload = json.dumps({"msg_type": "text", "content": {"text": text}}).encode("utf-8")
+    req = urllib.request.Request(
+        FEISHU_WEBHOOK_URL, data=payload, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+        ok = result.get("code") == 0 or result.get("StatusCode") == 0
+        print(f"[飞书] 通知{'发送成功' if ok else '返回异常: ' + str(result)}")
+        return ok
+    except Exception as e:
+        print(f"[飞书] 通知发送失败: {e}")
+        return False
 
 
 def _is_login_window_still_visible(win):
@@ -489,12 +520,35 @@ def main():
             else:
                 print("[关闭] ✗ 未能成功关闭登录窗口，请手动处理")
             print()
+            # 登录失败也发飞书，便于人工及时介入
+            if FEISHU_NOTIFY:
+                print("[飞书] 发送登录失败通知 ...")
+                _send_feishu_text(
+                    "❌ 融航风控端自动登录失败\n"
+                    f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"PID: {os.getpid()}\n"
+                    f"登录窗口: {'已自动关闭' if ok else '未能自动关闭，需手动处理'}\n"
+                    "可能原因: 非交易日 / 密码错误 / 网络异常，请人工介入"
+                )
+                print()
             # 标记为失败，退出码非 0 便于上游脚本感知
             final_exit_code = 5
         else:
             final_exit_code = 0
     else:
         final_exit_code = 0
+
+    # ----------------------------------------------------------
+    # 步骤6：发飞书通知（成功=客户端已启动；失败已在上面发过告警）
+    # ----------------------------------------------------------
+    if login_succeeded and FEISHU_NOTIFY:
+        print("[飞书] 发送启动通知 ...")
+        _send_feishu_text(
+            "✅ 融航风控端已启动\n"
+            f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+            f"PID: {os.getpid()}"
+        )
+        print()
 
     print("=" * 50)
     if login_succeeded or not AUTO_CLOSE_ON_LOGIN_FAIL:
