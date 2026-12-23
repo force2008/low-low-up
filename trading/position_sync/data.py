@@ -24,6 +24,11 @@ from .constants import PRODUCT_TRADING_SESSIONS, DAY_3SEG
 # 把项目根目录加入路径，以便导入 ctp 模块
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# 仓库根目录：本文件位于 <repo>/trading/position_sync/data.py，上溯 3 层即为 <repo>。
+# 用于定位 <repo>/data/contracts/*.json（main_contracts / instruments / order_lot_rules 等）。
+# 注意：PROJECT_ROOT 上溯 2 层只是 <repo>/trading，其下的 data/ 目录并不存在，故不能用它拼数据路径。
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 
 class PositionSyncManagerData:
     """持仓同步管理器 - 数据加载部分"""
@@ -192,7 +197,7 @@ class PositionSyncManagerData:
         """
         default_rule = {"open_step": 1, "min_open": 1}
         rules: Dict[str, dict] = {}
-        path = os.path.join(PROJECT_ROOT, "data", "contracts", "order_lot_rules.json")
+        path = os.path.join(REPO_ROOT, "data", "contracts", "order_lot_rules.json")
         if os.path.exists(path):
             try:
                 with open(path, "r", encoding="utf-8") as f:

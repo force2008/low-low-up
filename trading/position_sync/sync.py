@@ -607,10 +607,17 @@ class PositionSyncManagerSync:
                     if int(a_check or 0) + int(p_check or 0) >= t_vol:
                         # C1 开软闸：actual+pending_open 已覆盖 target，不重复补开（与 _do_sync 主流程一致）
                         continue
+                    # 限仓/整数倍校验：开仓手数须为 open_step 整数倍且 >= min_open，否则会被交易所拒单。
+                    _r_vol = int(t_vol - eff)
+                    _r_step, _r_min = self._get_open_lot_rule_by_contract(contract)
+                    if _r_step > 1 and _r_vol % _r_step != 0:
+                        _r_vol = (_r_vol // _r_step) * _r_step
+                    if _r_vol < _r_min:
+                        continue
                     mis.append({
                         "contract": contract,
                         "direction": "buy" if direction == 2 else "sell",
-                        "volume": int(t_vol - eff),
+                        "volume": _r_vol,
                     })
             # excess
             for key, eff in effective.items():
@@ -2032,6 +2039,21 @@ class PositionSyncManagerSync:
             """串行提交开仓委托（与 PositionManagerUI.py 保持一致）"""
             for mo in missing_orders:
                 contract = mo["contract"]
+                # 【最小开仓/整数倍拦截】：开仓手数不满足品种 min_open / open_step 整数倍时
+                # 直接不报单（如 PS 需 5 的整数倍、LC 需 2 的整数倍；残余 3 手报单必被交易所拒），
+                # 避免反复报单被拒刷屏。该拦截在提交端兜底，覆盖所有缺额来源（含 F 总闸重算路径）。
+                _ov_step, _ov_min = self._get_open_lot_rule_by_contract(contract)
+                try:
+                    _ov_vol = int(mo.get("volume", 0) or 0)
+                except (TypeError, ValueError):
+                    _ov_vol = 0
+                if _ov_vol < _ov_min or (_ov_step > 1 and _ov_vol % _ov_step != 0):
+                    self.print(
+                        f"[最小开仓拦截] {contract} {mo.get('direction','')} 计划{_ov_vol}手 "
+                        f"< min_open({_ov_min}) 或非 open_step({_ov_step}) 整数倍，取消本次报单"
+                    )
+                    skip_open[0] += 1
+                    continue
                 # 【开仓双保险拦截】：exclude 品种永不复新开仓
                 # 正常情况下：_parse_hold_std 阶段 exclude 已剔除，到不了 missing_orders；
                 # 这道保险是为了防止未来改动 _parse_hold_std 逻辑时意外放行 exclude 开仓。
