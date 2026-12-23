@@ -181,6 +181,25 @@ def _should_keep_pending_order(
     )
     offset_label = "开仓" if is_open else "平仓"
 
+    # 开仓残余单保护：若开仓在途单已部分成交，剩余未成交量 left 不足品种最小开仓手数
+    # 或不是 open_step 的整数倍（如 PS 需 5 的整数倍，20 手成交 17 手剩 3 手），
+    # 撤掉后也无法合法重报（会被交易所按限仓规则拒单），且原价挂着反而更可能自然成交，
+    # 因此直接保留不撤（与找不到缺额、反复报单被拒的死循环解耦）。
+    if is_open:
+        try:
+            _total = int(o.get("VolumeTotalOriginal", 0) or 0)
+            _traded = int(o.get("VolumeTraded", 0) or 0)
+        except (TypeError, ValueError):
+            _total, _traded = 0, 0
+        left = _total - _traded
+        if left > 0:
+            step, min_open = self._get_open_lot_rule_by_contract(str(o.get("InstrumentID", "")))
+            if left < min_open or (step > 1 and left % step != 0):
+                return True, (
+                    f"开仓残余{left}手(原始{_total}/已成交{_traded}) "
+                    f"< min_open({min_open}) 或非 open_step({step}) 整数倍，保留不撤等自然成交"
+                )
+
     # ratio=0 清仓模式：目标全部置 0，所有在途委托都是「排队价平仓单」（赚滑点、不急成交）。
     # 这类挂单必须保留，否则 15s 同步入口每轮都会把排队单撤掉重报，单子永远排在队尾成交不了。
     # 价格偏离由 30s 监控线程按「≥2 个 tick 才撤单重挂」统一处理；超过 passive_wait 仍未成交
@@ -1327,6 +1346,23 @@ class PositionSyncManagerSync:
                         )
                         continue
                     planned_vol = t_vol - effective_vol
+                    # 限仓/整数倍校验：开仓手数须为品种 open_step 的整数倍且 >= min_open，
+                    # 否则报单会被交易所拒（如 PS 需 5 的整数倍）。此处按 open_step 向下取整，
+                    # 取整后仍不足 min_open 则本轮跳过，避免反复报非法手数被拒。
+                    step, min_open = self._get_open_lot_rule_by_contract(contract)
+                    if step > 1 and planned_vol % step != 0:
+                        _rounded = (planned_vol // step) * step
+                        self.print(
+                            f"[手数取整] {contract} {'多' if direction == 2 else '空'}: "
+                            f"缺额{planned_vol} 按 open_step={step} 向下取整为 {_rounded}"
+                        )
+                        planned_vol = _rounded
+                    if planned_vol < min_open:
+                        self.print(
+                            f"[手数跳过] {contract} {'多' if direction == 2 else '空'}: "
+                            f"缺额{planned_vol} < min_open({min_open})，本轮跳过开仓（残余留待自然成交）"
+                        )
+                        continue
                     self.print(f"[缺额计算] {contract} {'多' if direction == 2 else '空'}: 标准{t_vol} vs 有效{effective_vol}, 缺额{planned_vol}")
                     missing_orders.append({
                         "contract": contract,

@@ -1194,6 +1194,22 @@ class PositionSyncManagerOrderOps:
             submit_ts = info.get("submit_time", 0) or 0
             elapsed = now_ts - submit_ts if submit_ts > 0 else float('inf')
 
+            # 开仓残余单保护：已部分成交的开仓单，剩余未成交量（info['volume']）不足品种
+            # 最小开仓手数或非 open_step 整数倍时（如 PS 需 5 的整数倍，20 手成交 17 手剩 3 手），
+            # 撤了也无法合法重报（会被交易所按限仓规则拒单），保留原挂单反而更可能自然成交。
+            if offset_flag == tdapi.THOST_FTDC_OF_Open:
+                try:
+                    _left = int(info.get("volume", 0) or 0)
+                except (TypeError, ValueError):
+                    _left = 0
+                _step, _min_open = self._get_open_lot_rule_by_contract(contract)
+                if _left > 0 and (_left < _min_open or (_step > 1 and _left % _step != 0)):
+                    self.print(
+                        f"[监控-残余保留] {contract} 开仓剩余{_left}手 < min_open({_min_open}) "
+                        f"或非 open_step({_step}) 整数倍，保留不撤等自然成交"
+                    )
+                    continue
+
             # ------------------------------------------------------------------
             # 分支 1：passive 模式订单（套利跟单账户，赚滑点优先）
             #   · elapsed < passive_wait（默认 5 分钟内）：即使盘口偏离也不撤，让排队价自然成交

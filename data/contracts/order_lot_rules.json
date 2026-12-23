@@ -1,0 +1,8 @@
+{
+  "_comment": "开仓手数规则（限仓/最小开仓/整数倍）。按品种 ProductID（大写）配置；open_step=开仓手数必须为其整数倍，min_open=单笔最小开仓手数。未列出的品种按 default（1 手）处理。用途：① 缺额开仓手数按 open_step 向下取整（不足 min_open 则本轮跳过）；② 部分成交后残余未成交量若 < min_open 或非 open_step 整数倍，则保留原挂单不再撤单重挂（撤了也无法合法重报，会被交易所拒单）。",
+  "default": { "open_step": 1, "min_open": 1 },
+  "PS": { "open_step": 5, "min_open": 5 },
+  "J":{ "open_step": 5, "min_open": 5 },
+  "NR":{ "open_step": 10, "min_open": 10 },
+  "LC":{ "open_step": 2, "min_open": 2 }
+}

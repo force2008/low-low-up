@@ -177,7 +177,74 @@ class PositionSyncManagerData:
                     self.print(f"[信息] 从 instruments.json 补充加载 {added} 个合约信息")
             except Exception as e:
                 self.print(f"[警告] 加载 instruments.json 失败: {e}")
+
+        # 3) 开仓手数规则（限仓/最小开仓/整数倍）
+        self._load_open_lot_rules()
         return True
+
+    def _load_open_lot_rules(self) -> None:
+        """加载 data/contracts/order_lot_rules.json：按品种配置开仓手数规则。
+
+        结构：{"default": {"open_step":1,"min_open":1}, "PS": {"open_step":5,"min_open":5}}
+        · open_step：开仓手数必须为其整数倍（如 PS=5）
+        · min_open ：单笔最小开仓手数
+        未列出的品种回落到 default（1 手）。文件缺失时也按 default 处理，不影响原有行为。
+        """
+        default_rule = {"open_step": 1, "min_open": 1}
+        rules: Dict[str, dict] = {}
+        path = os.path.join(PROJECT_ROOT, "data", "contracts", "order_lot_rules.json")
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                for k, v in (raw or {}).items():
+                    key = str(k).strip().upper()
+                    if not key or key.startswith("_"):
+                        continue  # 跳过 _comment 等说明字段
+                    if key == "DEFAULT":
+                        default_rule = self._normalize_lot_rule(v)
+                    else:
+                        rules[key] = self._normalize_lot_rule(v)
+                self.print(f"[信息] 已加载 {len(rules)} 条开仓手数规则(order_lot_rules.json)")
+            except Exception as e:
+                self.print(f"[警告] 加载 order_lot_rules.json 失败(按默认1手处理): {e}")
+        else:
+            self.print(f"[信息] 未找到 order_lot_rules.json，开仓手数规则按默认(1手)处理: {path}")
+        self._open_lot_default = default_rule
+        self._open_lot_rules = rules
+
+    @staticmethod
+    def _normalize_lot_rule(v) -> dict:
+        """把单条规则规整成 {"open_step": int>=1, "min_open": int>=1}，非法值回落到 1。"""
+        def _to_int(x, fallback):
+            try:
+                n = int(x)
+            except (TypeError, ValueError):
+                return fallback
+            return n if n >= 1 else fallback
+        if not isinstance(v, dict):
+            return {"open_step": 1, "min_open": 1}
+        step = _to_int(v.get("open_step", 1), 1)
+        min_open = _to_int(v.get("min_open", step), step)
+        return {"open_step": step, "min_open": min_open}
+
+    def _get_open_lot_rule(self, product_id: str) -> Tuple[int, int]:
+        """按品种 ProductID（大写）返回 (open_step, min_open)；未配置返回 default。"""
+        rules = getattr(self, '_open_lot_rules', None)
+        default = getattr(self, '_open_lot_default', None) or {"open_step": 1, "min_open": 1}
+        pid = str(product_id or "").strip().upper()
+        if rules and pid in rules:
+            r = rules[pid]
+            return r.get("open_step", 1), r.get("min_open", 1)
+        return default.get("open_step", 1), default.get("min_open", 1)
+
+    def _get_open_lot_rule_by_contract(self, instrument_id: str) -> Tuple[int, int]:
+        """按合约代码解析品种后返回 (open_step, min_open)。规则未加载时按 (1,1)。"""
+        try:
+            info = self._get_contract_info(instrument_id)
+            return self._get_open_lot_rule(info.get("ProductID", ""))
+        except Exception:
+            return 1, 1
 
     def _get_contract_info(self, instrument_id: str) -> dict:
         """获取合约信息，优先从 main_contracts.json，找不到时尝试推断"""
